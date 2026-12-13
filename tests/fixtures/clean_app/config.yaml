@@ -1,0 +1,4 @@
+debug: false
+allowed_hosts:
+  - app.example.com
+session_cookie_secure: true
