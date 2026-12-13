@@ -1,0 +1,80 @@
+# ARGUS safety limits for running on an ordinary laptop.
+# Missing keys fall back to safe defaults in argus.models.ScanLimits;
+# out-of-range values are rejected instead of silently accepted.
+
+max_file_bytes: 524288          # 512 KB per file
+max_depth: 20                   # directory nesting below the scan root
+max_files: 2000                 # files collected per scan
+max_concurrent_llm_requests: 2  # parallel LLM calls (Stage 5+)
+max_chunk_chars: 4000           # characters per code chunk (Stage 4+)
+
+ignored_dirs:
+  - .git
+  - node_modules
+  - venv
+  - .venv
+  - __pycache__
+  - dist
+  - build
+  - .next
+  - .idea
+  - .vscode
+
+# File-name suffixes (case-insensitive). Multi-part suffixes like ".tar.gz"
+# and "-lock.json" are supported.
+ignored_extensions:
+  # compiled / executables
+  - .exe
+  - .dll
+  - .so
+  - .dylib
+  - .bin
+  - .o
+  - .a
+  - .class
+  - .jar
+  - .pyc
+  - .pyo
+  - .wasm
+  # archives
+  - .zip
+  - .tar
+  - .gz
+  - .tgz
+  - .bz2
+  - .xz
+  - .7z
+  - .rar
+  # images
+  - .png
+  - .jpg
+  - .jpeg
+  - .gif
+  - .bmp
+  - .ico
+  - .webp
+  - .tiff
+  - .psd
+  # fonts
+  - .ttf
+  - .otf
+  - .woff
+  - .woff2
+  - .eot
+  # media / documents
+  - .mp3
+  - .mp4
+  - .mov
+  - .avi
+  - .pdf
+  # databases
+  - .sqlite
+  - .db
+  # minified bundles and source maps
+  - .min.js
+  - .min.css
+  - .map
+  # lock files
+  - .lock
+  - -lock.json
+  - -lock.yaml

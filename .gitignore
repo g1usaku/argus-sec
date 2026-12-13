@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- ARGUS ---
+# Local scan outputs and reports
+reports/
+*.argus.json
+*.argus.md
+# Never commit real environment files; .env.example is the template
+.env.*
+!.env.example

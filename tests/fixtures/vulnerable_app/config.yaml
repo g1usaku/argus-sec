@@ -1,0 +1,4 @@
+debug: true
+allowed_hosts:
+  - "*"
+session_cookie_secure: false

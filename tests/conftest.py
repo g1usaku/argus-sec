@@ -1,0 +1,39 @@
+"""Shared pytest fixtures.
+
+The oversized file is generated at test time instead of being committed:
+a >512 KB blob in git would bloat every clone of the repository and add
+nothing that a few lines of code cannot reproduce exactly.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from argus.models import ScanLimits
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+OVERSIZED_RELATIVE_PATH = "logs/huge.log"  # keep in sync with test_collector.py
+
+
+@pytest.fixture
+def limits() -> ScanLimits:
+    return ScanLimits()
+
+
+@pytest.fixture
+def clean_app() -> Path:
+    return FIXTURES_DIR / "clean_app"
+
+
+@pytest.fixture
+def vulnerable_app(tmp_path: Path, limits: ScanLimits) -> Path:
+    """Copy of fixtures/vulnerable_app plus a generated file above max_file_bytes."""
+    target = tmp_path / "vulnerable_app"
+    shutil.copytree(FIXTURES_DIR / "vulnerable_app", target, symlinks=True)
+    oversized = target / OVERSIZED_RELATIVE_PATH
+    oversized.parent.mkdir(parents=True, exist_ok=True)
+    oversized.write_text("A" * (limits.max_file_bytes + 1), encoding="utf-8")
+    return target

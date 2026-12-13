@@ -1,0 +1,2 @@
+# Test fixtures that are intentionally binary must never be diffed or normalised.
+tests/fixtures/**/*.dat binary
