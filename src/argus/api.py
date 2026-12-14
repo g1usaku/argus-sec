@@ -16,7 +16,13 @@ Security model (the API scans the *server's* filesystem, so it is local-first):
   get 429 instead of queueing up on a laptop;
 * responses go through the same sanitise-and-verify step as report files;
   validation errors never echo the submitted input; unexpected errors return
-  a generic 500 without internals.
+  a generic 500 without internals;
+* only requests whose ``Host`` header is trusted (loopback names by default,
+  ``ARGUS_API_TRUSTED_HOSTS``) are served, which blocks DNS-rebinding attacks
+  from web pages open in the same browser;
+* the web panel (``/ui/``, see :mod:`argus.web`) is a static client of this
+  API: it answers loopback clients only and can be switched off with
+  ``ARGUS_API_ENABLE_UI=0``.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ from argus.deterministic.rules import RulesConfig, RulesConfigError, load_rules
 from argus.models import ScanLimits, Severity
 from argus.pipeline import run_scan
 from argus.reporter import ReportSanitizationError, max_severity, render_json, render_markdown
+from argus.web import DEFAULT_TRUSTED_HOSTS, PanelSettings, install_host_guard, mount_panel
 
 logger = logging.getLogger("argus.api")
 
@@ -113,6 +120,8 @@ class ApiSettings:
     rules_path: Path | None = None
     llm_enabled: bool = False
     max_concurrent_scans: int = 1
+    ui_enabled: bool = True
+    trusted_hosts: tuple[str, ...] = DEFAULT_TRUSTED_HOSTS
 
     @classmethod
     def from_env(cls) -> ApiSettings:
@@ -123,7 +132,24 @@ class ApiSettings:
             rules_path=_env_path("ARGUS_RULES_PATH"),
             llm_enabled=os.environ.get("ARGUS_API_ENABLE_LLM", "0") == "1",
             max_concurrent_scans=int(os.environ.get("ARGUS_API_MAX_CONCURRENT_SCANS", "1")),
+            ui_enabled=os.environ.get("ARGUS_API_ENABLE_UI", "1") == "1",
+            trusted_hosts=_trusted_hosts_from_env(),
         )
+
+
+_WILDCARD_BINDS = frozenset({"0.0.0.0", "::", ""})
+
+
+def _trusted_hosts_from_env() -> tuple[str, ...]:
+    """Loopback names, plus the bind address if it is a specific one, plus
+    ``ARGUS_API_TRUSTED_HOSTS`` (comma-separated; ``*`` disables the check)."""
+    hosts = list(DEFAULT_TRUSTED_HOSTS)
+    bind = os.environ.get("ARGUS_API_HOST", "127.0.0.1").strip()
+    if bind not in _WILDCARD_BINDS:
+        hosts.append(bind)
+    extra = os.environ.get("ARGUS_API_TRUSTED_HOSTS", "")
+    hosts.extend(h.strip() for h in extra.split(",") if h.strip())
+    return tuple(dict.fromkeys(hosts))
 
 
 def _env_path(name: str) -> Path | None:
@@ -193,6 +219,7 @@ def create_app(
     rules: RulesConfig = load_rules(settings.rules_path)
 
     app = FastAPI(title="ARGUS", version=__version__, description="Security scanner for code, secrets and configs.")
+    install_host_guard(app, settings.trusted_hosts)
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
@@ -254,6 +281,15 @@ def create_app(
         finally:
             scan_slots.release()
 
+    if settings.ui_enabled:
+        mount_panel(
+            app,
+            PanelSettings(
+                allowed_roots=tuple(settings.allowed_roots),
+                llm_enabled=settings.llm_enabled,
+                max_path_chars=MAX_PATH_CHARS,
+            ),
+        )
     return app
 
 
@@ -266,4 +302,8 @@ def main() -> None:  # pragma: no cover - thin launcher
         app = create_app()
     except (LimitsConfigError, RulesConfigError) as exc:
         raise SystemExit(f"argus-api: config error: {exc}") from None
+    if os.environ.get("ARGUS_API_ENABLE_UI", "1") == "1":
+        shown = "127.0.0.1" if host in _WILDCARD_BINDS else host
+        shown = f"[{shown}]" if ":" in shown else shown
+        print(f"argus-api: web panel at http://{shown}:{port}/ui/ (local access only)")
     uvicorn.run(app, host=host, port=port)

@@ -18,6 +18,14 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 OVERSIZED_RELATIVE_PATH = "logs/huge.log"  # keep in sync with test_collector.py
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--panel-screenshot",
+        default=None,
+        help="save a screenshot of the web panel from the browser test to this path",
+    )
+
+
 @pytest.fixture
 def limits() -> ScanLimits:
     return ScanLimits()
