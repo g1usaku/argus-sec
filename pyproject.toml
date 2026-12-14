@@ -18,14 +18,22 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "fastapi>=0.168",
+    "httpx2>=2.0",  # HTTP client behind FastAPI's TestClient
 ]
 # LLM agents (argus scan --llm). Not needed for the deterministic scan or tests.
 llm = [
     "anthropic>=2.20,<3",
 ]
+# HTTP API (argus-api). Not needed for the CLI.
+api = [
+    "fastapi>=0.168",
+    "uvicorn>=0.30",
+]
 
 [project.scripts]
 argus = "argus.cli:main"
+argus-api = "argus.api:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/argus"]

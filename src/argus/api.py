@@ -1,0 +1,269 @@
+"""ARGUS HTTP API (optional: ``pip install -e ".[api]"``).
+
+    argus-api                      # serves on http://127.0.0.1:8000
+    GET  /health
+    POST /scans  {"path": "...", "format": "json", "llm": false}
+
+Security model (the API scans the *server's* filesystem, so it is local-first):
+* binds to 127.0.0.1 by default;
+* only directories under ``ARGUS_API_ALLOWED_ROOTS`` (os.pathsep-separated,
+  default: the working directory) can be scanned; symlinks are resolved
+  before the check, so ``allowed/link -> /etc`` is refused;
+* request limits can only *tighten* the server's limits, never loosen them;
+* LLM mode must be enabled on the server (``ARGUS_API_ENABLE_LLM=1``) *and*
+  requested per scan, so an HTTP call never spends tokens by accident;
+* one scan at a time by default (``ARGUS_API_MAX_CONCURRENT_SCANS``), others
+  get 429 instead of queueing up on a laptop;
+* responses go through the same sanitise-and-verify step as report files;
+  validation errors never echo the submitted input; unexpected errors return
+  a generic 500 without internals.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from argus import __version__
+from argus.agents.client import LLMClient, LLMConfigError
+from argus.collector import LimitsConfigError, load_limits
+from argus.deterministic.rules import RulesConfig, RulesConfigError, load_rules
+from argus.models import ScanLimits, Severity
+from argus.pipeline import run_scan
+from argus.reporter import ReportSanitizationError, max_severity, render_json, render_markdown
+
+logger = logging.getLogger("argus.api")
+
+MAX_PATH_CHARS = 4096
+
+
+# --------------------------------------------------------------------------- #
+# Request / response models
+# --------------------------------------------------------------------------- #
+class LimitOverrides(BaseModel):
+    """Per-request limits. Each value must be <= the server's own limit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_files: int | None = Field(default=None, gt=0)
+    max_file_bytes: int | None = Field(default=None, gt=0)
+    max_depth: int | None = Field(default=None, ge=0)
+    max_llm_chunks: int | None = Field(default=None, gt=0)
+
+
+class ScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=MAX_PATH_CHARS)
+    format: Literal["json", "markdown", "both"] = "json"
+    llm: bool = False
+    limits: LimitOverrides | None = None
+
+    @field_validator("path")
+    @classmethod
+    def _clean_path(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("path must not contain NUL bytes")
+        if not value.strip():
+            raise ValueError("path must not be blank")
+        return value.strip()
+
+
+class ScanSummary(BaseModel):
+    files_collected: int
+    files_skipped: int
+    findings_total: int
+    findings_by_severity: dict[str, int]
+    findings_by_category: dict[str, int]
+    findings_verified: int
+    max_severity: Severity | None
+    llm_enabled: bool
+
+
+class ScanResponse(BaseModel):
+    summary: ScanSummary
+    report: dict[str, Any] | None = None
+    markdown: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Settings
+# --------------------------------------------------------------------------- #
+class ApiError(Exception):
+    def __init__(self, status_code: int, detail: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+
+
+@dataclass
+class ApiSettings:
+    allowed_roots: list[Path] = field(default_factory=lambda: [Path.cwd()])
+    limits_path: Path | None = None
+    rules_path: Path | None = None
+    llm_enabled: bool = False
+    max_concurrent_scans: int = 1
+
+    @classmethod
+    def from_env(cls) -> ApiSettings:
+        roots = os.environ.get("ARGUS_API_ALLOWED_ROOTS")
+        return cls(
+            allowed_roots=[Path(p) for p in roots.split(os.pathsep) if p] if roots else [Path.cwd()],
+            limits_path=_env_path("ARGUS_LIMITS_PATH"),
+            rules_path=_env_path("ARGUS_RULES_PATH"),
+            llm_enabled=os.environ.get("ARGUS_API_ENABLE_LLM", "0") == "1",
+            max_concurrent_scans=int(os.environ.get("ARGUS_API_MAX_CONCURRENT_SCANS", "1")),
+        )
+
+
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
+def resolve_target(raw: str, allowed_roots: Sequence[Path]) -> Path:
+    """Resolve ``raw`` and make sure it is an existing directory inside an allowed root."""
+    try:
+        target = Path(raw).expanduser().resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ApiError(404, "path does not exist") from None
+    except (OSError, RuntimeError):  # permission problems, symlink loops
+        raise ApiError(400, "path cannot be resolved") from None
+    roots = [root.expanduser().resolve() for root in allowed_roots]
+    if not any(target == root or target.is_relative_to(root) for root in roots):
+        raise ApiError(403, "path is outside the directories this server may scan")
+    if not target.is_dir():
+        raise ApiError(400, "path is not a directory")
+    return target
+
+
+def apply_overrides(base: ScanLimits, overrides: LimitOverrides | None) -> ScanLimits:
+    if overrides is None:
+        return base
+    updates = overrides.model_dump(exclude_none=True)
+    for name, value in updates.items():
+        if value > getattr(base, name):
+            raise ApiError(400, f"limits.{name} may not exceed the server limit ({getattr(base, name)})")
+    return base.model_copy(update=updates)
+
+
+def summarize(stats: dict[str, int], llm_enabled: bool, worst: Severity | None) -> ScanSummary:
+    return ScanSummary(
+        files_collected=stats.get("collected_files", 0),
+        files_skipped=stats.get("skipped_files", 0),
+        findings_total=stats.get("findings_total", 0),
+        findings_by_severity={s.value: stats.get(f"findings_{s.value}", 0) for s in Severity},
+        findings_by_category={c: stats.get(f"findings_{c}", 0) for c in ("secret", "config", "logic")},
+        findings_verified=stats.get("findings_verified", 0),
+        max_severity=worst,
+        llm_enabled=llm_enabled,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# App factory
+# --------------------------------------------------------------------------- #
+def _default_llm_factory(limits: ScanLimits) -> LLMClient:
+    from argus.cli import build_llm_client
+
+    return build_llm_client(limits)
+
+
+def create_app(
+    settings: ApiSettings | None = None,
+    *,
+    llm_factory: Callable[[ScanLimits], LLMClient] | None = None,
+) -> FastAPI:
+    settings = settings or ApiSettings.from_env()
+    make_llm = llm_factory or _default_llm_factory
+    scan_slots = threading.BoundedSemaphore(max(1, settings.max_concurrent_scans))
+
+    # Fail at startup, not on the first request, if the server's config is broken.
+    base_limits = load_limits(settings.limits_path)
+    rules: RulesConfig = load_rules(settings.rules_path)
+
+    app = FastAPI(title="ARGUS", version=__version__, description="Security scanner for code, secrets and configs.")
+
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Same shape as FastAPI's default, minus "input"/"ctx": never echo submitted data.
+        errors = [
+            {"loc": list(err.get("loc", ())), "msg": err.get("msg", ""), "type": err.get("type", "")}
+            for err in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": errors})
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+        logger.error("unhandled error during request: %s", type(exc).__name__)
+        return JSONResponse(status_code=500, content={"detail": "internal error"})
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__, "llm_available": settings.llm_enabled}
+
+    @app.post("/scans", response_model=ScanResponse, response_model_exclude_unset=True)
+    def create_scan(request: ScanRequest) -> ScanResponse:
+        # Sync endpoint: FastAPI runs it in a worker thread, so the blocking
+        # file walk does not stall the event loop.
+        if request.llm and not settings.llm_enabled:
+            raise ApiError(403, "LLM mode is disabled on this server (set ARGUS_API_ENABLE_LLM=1)")
+        target = resolve_target(request.path, settings.allowed_roots)
+        limits = apply_overrides(base_limits, request.limits)
+
+        if not scan_slots.acquire(blocking=False):
+            raise ApiError(429, "another scan is running; retry later")
+        try:
+            llm = None
+            if request.llm:
+                try:
+                    llm = make_llm(limits)
+                except LLMConfigError:
+                    raise ApiError(503, "LLM provider is not configured on this server") from None
+            try:
+                report = run_scan(target, limits, rules, llm=llm)
+            except LLMConfigError:
+                raise ApiError(503, "LLM provider rejected the server's configuration") from None
+            report = report.model_copy(update={"target_path": target.name})
+
+            try:
+                response = ScanResponse(
+                    summary=summarize(report.stats, llm is not None, max_severity(report))
+                )
+                if request.format in ("json", "both"):
+                    response.report = json.loads(render_json(report, rules))
+                if request.format in ("markdown", "both"):
+                    response.markdown = render_markdown(report, rules)
+            except ReportSanitizationError:
+                raise ApiError(500, "report withheld: sanitisation check failed") from None
+            return response
+        finally:
+            scan_slots.release()
+
+    return app
+
+
+def main() -> None:  # pragma: no cover - thin launcher
+    import uvicorn
+
+    host = os.environ.get("ARGUS_API_HOST", "127.0.0.1")
+    port = int(os.environ.get("ARGUS_API_PORT", "8000"))
+    try:
+        app = create_app()
+    except (LimitsConfigError, RulesConfigError) as exc:
+        raise SystemExit(f"argus-api: config error: {exc}") from None
+    uvicorn.run(app, host=host, port=port)
