@@ -78,3 +78,6 @@ ignored_extensions:
   - .lock
   - -lock.json
   - -lock.yaml
+  # ARGUS's own reports (never re-scan them)
+  - .argus.json
+  - .argus.md

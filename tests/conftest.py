@@ -37,3 +37,17 @@ def vulnerable_app(tmp_path: Path, limits: ScanLimits) -> Path:
     oversized.parent.mkdir(parents=True, exist_ok=True)
     oversized.write_text("A" * (limits.max_file_bytes + 1), encoding="utf-8")
     return target
+
+
+# Synthetic secrets committed in fixtures/vulnerable_app (must never reach a report).
+VULNERABLE_RAW_SECRETS = (
+    "u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8dKLzd",  # app/views.py
+    "IBXuDL7DxtpYlS",  # config.yaml
+    "Vq3-hT8w-Lz6p",  # deploy/prod.env
+    "ocJ2isAjIhKtJ0RlgLKOmxgJTeKdNnFR",  # deploy/prod.env
+)
+
+
+@pytest.fixture
+def vulnerable_raw_secrets() -> tuple[str, ...]:
+    return VULNERABLE_RAW_SECRETS
