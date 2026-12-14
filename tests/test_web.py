@@ -220,7 +220,9 @@ def test_panel_scan_returns_summary_report_and_markdown(
     res = make_client([tmp_path]).post("/scans", json=panel_request(vulnerable_app))
     assert res.status_code == 200
     body = res.json()
-    assert set(body) == {"summary", "report", "markdown"}
+    # "warnings" is additive: present because the fixture has a file over max_file_bytes.
+    assert set(body) == {"summary", "report", "markdown", "warnings"}
+    assert [w["code"] for w in body["warnings"]] == ["file_too_large"]
     summary, report = body["summary"], body["report"]
     assert summary["findings_total"] == len(report["findings"]) == 14
     assert set(summary["findings_by_severity"]) == {"critical", "high", "medium", "low", "info"}
@@ -310,7 +312,7 @@ NODE = shutil.which("node")
 @pytest.mark.skipif(NODE is None, reason="Node.js is not installed")
 def test_js_unit_tests() -> None:
     proc = subprocess.run(
-        [NODE, "--test", str(JS_TESTS / "panel.test.mjs")],
+        [NODE, "--test", str(JS_TESTS / "panel.test.mjs"), str(JS_TESTS / "agents.test.mjs")],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr

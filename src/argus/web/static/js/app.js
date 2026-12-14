@@ -1,6 +1,7 @@
 // Entry point: wires the status bar, scan form, summary, findings and export.
 
-import { ApiError, NETWORK_ERROR, buildScanRequest, fetchHealth, fetchPanelConfig, runScan, validatePath } from "./api.js";
+import { ApiError, NETWORK_ERROR, buildFilters, buildScanRequest, fetchHealth, fetchPanelConfig, runScan, validatePath } from "./api.js";
+import { initAgents, renderWarnings } from "./agents.js";
 import { byId, setText } from "./dom.js";
 import { reportBaseName, reportJsonText, downloadText } from "./export.js";
 import { initFolderAccess, setExplorerBusy } from "./explorer.js";
@@ -80,6 +81,7 @@ function showResults(body) {
   state.findings = rawFindings.map(normalizeFinding);
 
   renderSummary(body.summary, state.report);
+  renderWarnings("scan-warnings", body.warnings);
   renderFindings(state.findings, currentFilters());
   byId("download-json").hidden = state.report === null;
   byId("download-md").hidden = state.markdown === null;
@@ -95,7 +97,7 @@ async function onSubmit(event) {
     setMessage("error", invalid);
     return;
   }
-  const request = buildScanRequest(path, byId("scan-llm").checked, state.llmAvailable);
+  const request = buildScanRequest(path, byId("scan-llm").checked, state.llmAvailable, currentScanFilters());
   setBusy(true);
   setMessage("info", request.llm ? "Идёт сканирование с LLM, это может занять несколько минут…" : "Идёт сканирование…");
   try {
@@ -109,6 +111,18 @@ async function onSubmit(event) {
   } finally {
     setBusy(false);
   }
+}
+
+function currentScanFilters() {
+  return buildFilters(byId("scan-exclude").value, byId("scan-include").value);
+}
+
+/** Same folder, LLM choice and filters as the scan form, for the agents. */
+function agentRequest() {
+  const path = byId("scan-path").value;
+  if (validatePath(path, state.maxPathChars)) return null;
+  const { format, ...request } = buildScanRequest(path, byId("scan-llm").checked, state.llmAvailable, currentScanFilters());
+  return request;
 }
 
 function onDownload(kind) {
@@ -129,6 +143,7 @@ function init() {
   setupFilters(() => renderFindings(state.findings, currentFilters()));
   loadStatus();
   initFolderAccess({ onScan: scanFolder });
+  initAgents({ getRequest: agentRequest });
 }
 
 init();

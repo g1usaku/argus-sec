@@ -27,7 +27,24 @@ DEFAULT_IGNORED_DIRS: tuple[str, ...] = (
     ".next",
     ".idea",
     ".vscode",
+    # caches of common tools
+    ".cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".eggs",
+    ".gradle",
+    ".terraform",
+    "htmlcov",
 )
+
+# Glob patterns (fnmatch, matched against the POSIX path relative to the scan
+# root and against the bare name) excluded by default on top of ignored_dirs.
+DEFAULT_EXCLUDE_GLOBS: tuple[str, ...] = ("*.egg-info",)
+MAX_GLOB_PATTERNS = 200
+MAX_GLOB_CHARS = 256
 
 DEFAULT_IGNORED_EXTENSIONS: tuple[str, ...] = (
     ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".class", ".jar",
@@ -35,7 +52,7 @@ DEFAULT_IGNORED_EXTENSIONS: tuple[str, ...] = (
     ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tiff", ".psd",
     ".ttf", ".otf", ".woff", ".woff2", ".eot",
-    ".mp3", ".mp4", ".mov", ".avi", ".pdf",
+    ".mp3", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wav", ".flac", ".ogg", ".pdf",
     ".sqlite", ".db",
     ".min.js", ".min.css", ".map",
     ".lock", "-lock.json", "-lock.yaml",
@@ -55,10 +72,27 @@ class ScanLimits(BaseModel):
     max_concurrent_llm_requests: int = Field(default=2, gt=0, le=8)
     max_chunk_chars: int = Field(default=4000, ge=200, le=32_000)
     max_llm_chunks: int = Field(default=200, ge=1, le=10_000)
+    # Total bytes of all collected files (disk/time budget for one run).
+    max_total_bytes: int = Field(default=50 * 1024 * 1024, gt=0, le=1024 * 1024 * 1024)
+    # Total characters of (masked) code sent to an LLM in one run (token budget).
+    max_llm_context_chars: int = Field(default=400_000, ge=1_000, le=5_000_000)
     ignored_dirs: frozenset[str] = Field(default=frozenset(DEFAULT_IGNORED_DIRS))
     ignored_extensions: frozenset[str] = Field(
         default=frozenset(DEFAULT_IGNORED_EXTENSIONS)
     )
+    # User filters: extra exclusions, and exceptions that win over every
+    # name/extension/pattern exclusion (never over symlink, size or binary checks).
+    exclude_globs: frozenset[str] = Field(default=frozenset(DEFAULT_EXCLUDE_GLOBS))
+    include_globs: frozenset[str] = Field(default=frozenset())
+
+    @field_validator("exclude_globs", "include_globs", mode="before")
+    @classmethod
+    def _clean_globs(cls, value: object) -> object:
+        if isinstance(value, (list, tuple, set, frozenset)):
+            if len(value) > MAX_GLOB_PATTERNS:
+                raise ValueError(f"at most {MAX_GLOB_PATTERNS} glob patterns are allowed")
+            return frozenset(clean_glob(v) for v in value)
+        return value
 
     @field_validator("ignored_dirs", mode="before")
     @classmethod
@@ -82,6 +116,25 @@ class ScanLimits(BaseModel):
         return value
 
 
+def clean_glob(value: object) -> str:
+    """Normalise one user pattern: POSIX separators, no leading ``./`` or ``/``.
+
+    Patterns are matched with :func:`fnmatch.fnmatchcase` and never touch the
+    filesystem, so ``..`` is harmless, but it is still refused as meaningless.
+    """
+    text = str(value).strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.strip("/")
+    if not text:
+        raise ValueError("glob patterns must not be empty")
+    if len(text) > MAX_GLOB_CHARS or "\x00" in text:
+        raise ValueError(f"glob patterns must be at most {MAX_GLOB_CHARS} characters")
+    if ".." in text.split("/"):
+        raise ValueError("glob patterns must not contain '..'")
+    return text
+
+
 class SkipReason(StrEnum):
     """Why the collector did not hand a path over to the scanners."""
 
@@ -94,6 +147,8 @@ class SkipReason(StrEnum):
     SYMLINK = "symlink"
     NOT_REGULAR_FILE = "not_regular_file"
     UNREADABLE = "unreadable"
+    EXCLUDED_PATTERN = "excluded_pattern"
+    MAX_TOTAL_BYTES_EXCEEDED = "max_total_bytes_exceeded"
 
 
 class FileItem(BaseModel):

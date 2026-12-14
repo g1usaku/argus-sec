@@ -8,6 +8,16 @@ max_files: 2000                 # files collected per scan
 max_concurrent_llm_requests: 2  # parallel LLM calls (Stage 5+)
 max_chunk_chars: 4000           # characters per code chunk (Stage 4+)
 max_llm_chunks: 200             # code chunks sent to the LLM per scan (token budget)
+max_total_bytes: 52428800       # 50 MB of collected files per scan (time/disk budget)
+max_llm_context_chars: 400000   # characters of masked code sent to the LLM per run
+
+# User filters (fnmatch globs on the path relative to the scan root, or on the
+# bare file/folder name). exclude_globs add exclusions; include_globs are
+# exceptions that win over ignored_dirs / ignored_extensions / exclude_globs
+# (never over symlink, size, binary or count limits).
+exclude_globs:
+  - "*.egg-info"
+include_globs: []
 
 ignored_dirs:
   - .git
@@ -20,6 +30,16 @@ ignored_dirs:
   - .next
   - .idea
   - .vscode
+  - .cache
+  - .pytest_cache
+  - .mypy_cache
+  - .ruff_cache
+  - .tox
+  - .nox
+  - .eggs
+  - .gradle
+  - .terraform
+  - htmlcov
 
 # File-name suffixes (case-insensitive). Multi-part suffixes like ".tar.gz"
 # and "-lock.json" are supported.
@@ -67,6 +87,11 @@ ignored_extensions:
   - .mp4
   - .mov
   - .avi
+  - .mkv
+  - .webm
+  - .wav
+  - .flac
+  - .ogg
   - .pdf
   # databases
   - .sqlite

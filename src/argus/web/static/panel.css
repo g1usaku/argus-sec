@@ -226,3 +226,19 @@ progress { width: 100%; height: 10px; accent-color: var(--ok); margin-bottom: 6p
 .llm-key-status { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; margin-top: 4px; }
 .llm-key-status .hint:empty { display: none; }
 .llm-row .scan-message:empty { display: none; }
+
+/* Filters, warnings and the Red / Blue / Analyst block */
+.filters-box { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.filters-box summary { cursor: pointer; font-weight: 600; }
+.filters-box input { width: 100%; margin-bottom: 8px; }
+.warnings { list-style: disc inside; margin: 0 0 12px; }
+.warnings[hidden] { display: none; }
+.patch { border-top: 1px dashed var(--border); margin-top: 10px; padding-top: 8px; }
+.diff { max-height: 320px; }
+.risks li { color: var(--warn-text); }
+.verdict-confirmed { color: var(--sev-high); border-color: var(--sev-high); }
+.verdict-false_positive { color: var(--ok); border-color: var(--ok); }
+.assess-accept { color: var(--ok); border-color: var(--ok); display: inline-block; }
+.assess-reject { color: var(--error); border-color: var(--error); display: inline-block; }
+.assess-needs_review, .assess-no_patch { display: inline-block; }
+.feedback { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 8px; font-size: 13px; }

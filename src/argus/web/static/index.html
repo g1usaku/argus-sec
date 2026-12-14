@@ -89,6 +89,15 @@
                placeholder="/home/user/code/my-repo" aria-describedby="path-hint">
         <p class="hint" id="path-hint">Выберите папку в проводнике выше или вставьте путь вручную.</p>
 
+        <details class="filters-box" id="scan-filters">
+          <summary>Фильтры и исключения</summary>
+          <p class="hint">По умолчанию пропускаются .git, .venv, venv, node_modules, __pycache__, dist, build, кэши, бинарные и медиафайлы. Шаблоны через запятую, путь от корня папки или имя.</p>
+          <label class="field-label" for="scan-exclude">Дополнительно исключить</label>
+          <input id="scan-exclude" type="text" spellcheck="false" placeholder="generated/**, *.min.js, legacy">
+          <label class="field-label" for="scan-include">Всё равно проверять (исключения из фильтров)</label>
+          <input id="scan-include" type="text" spellcheck="false" placeholder="dist/config.js">
+        </details>
+
         <div class="llm-row">
           <label class="toggle">
             <input type="checkbox" id="scan-llm" disabled>
@@ -132,6 +141,7 @@
         </div>
       </div>
 
+      <ul class="warning warnings" id="scan-warnings" aria-live="polite" hidden></ul>
       <div class="cards" id="severity-cards"></div>
       <div class="summary-grid">
         <div class="summary-block">
@@ -149,6 +159,24 @@
           <ul class="plain" id="skipped-list"></ul>
         </div>
       </div>
+    </section>
+
+    <section class="panel" id="agents" aria-labelledby="agents-title">
+      <div class="section-head">
+        <h2 id="agents-title">Red / Blue / Analyst</h2>
+        <button type="button" class="primary" id="agents-run">Запустить агентов</button>
+      </div>
+      <p class="hint">
+        Red ищет векторы риска в выбранной папке, Blue предлагает минимальный патч, Analyst проверяет обоснованность
+        и патч. Только локальный статический анализ внутри разрешённых папок: ничего не запускается и не записывается
+        на диск, пока вы явно не нажмёте «Применить патч».
+      </p>
+      <p class="meta" id="agents-memory"></p>
+      <p class="meta" id="agents-shannon"></p>
+      <p class="scan-message" id="agents-message" role="status" aria-live="polite"></p>
+      <ul class="warning warnings" id="agents-warnings" aria-live="polite" hidden></ul>
+      <p class="meta" id="agents-count" aria-live="polite"></p>
+      <div class="finding-list" id="agents-list"></div>
     </section>
 
     <section class="panel" id="findings" aria-labelledby="findings-title" hidden>

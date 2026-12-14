@@ -1,6 +1,12 @@
 """ARGUS command-line interface.
 
     argus scan PATH [--format both] [--output-dir reports] [--fail-on high] [--llm]
+               [--exclude GLOB ...] [--include GLOB ...]
+    argus agents PATH [--json-out FILE] [--llm] [--exclude GLOB ...]
+
+``argus agents`` runs Red -> Blue -> Analyst and prints hypotheses, verdicts
+and patch previews. It never changes files: patches are applied only from the
+local web panel / API after an explicit confirmation.
 
 The deterministic scan is the default and makes no network calls; --llm adds
 the Logic Auditor and Verifier agents (needs the [llm] extra and credentials).
@@ -21,12 +27,15 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
 
+from pydantic import ValidationError
+
 from argus import __version__
 from argus.agents.client import LLMClient, LLMConfigError
 from argus.collector import LimitsConfigError, load_limits
 from argus.deterministic.rules import RulesConfigError, load_rules
 from argus.models import ScanLimits, ScanReport, Severity
 from argus.pipeline import run_scan
+from argus.scan_warnings import build_warnings
 from argus.reporter import (
     REPORT_SUFFIX_JSON,
     REPORT_SUFFIX_MD,
@@ -96,7 +105,45 @@ def build_parser() -> argparse.ArgumentParser:
         "sends secret-masked code to the model provider)",
     )
     scan.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
+    _add_filter_args(scan)
+
+    agents = sub.add_parser("agents", help="Red -> Blue -> Analyst review with patch previews (never writes files)")
+    agents.add_argument("path", type=Path, help="directory to review")
+    agents.add_argument("--json-out", type=Path, help="write the full agent report (JSON) here")
+    agents.add_argument("--limits", type=Path, help="limits.yaml")
+    agents.add_argument("--rules", type=Path, help="rules.yaml")
+    agents.add_argument("--llm", action="store_true", help="let LLM agents assist (costs tokens)")
+    agents.add_argument("--no-memory", action="store_true", help="do not read or update experience.db")
+    agents.add_argument("--diffs", action="store_true", help="print the patch diffs")
+    _add_filter_args(agents)
     return parser
+
+
+def _add_filter_args(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                     help="skip paths matching GLOB (relative path or name; repeatable)")
+    cmd.add_argument("--include", action="append", default=[], metavar="GLOB",
+                     help="scan paths matching GLOB even if ignored by default (repeatable)")
+
+
+def _with_filters(limits: ScanLimits, args: argparse.Namespace) -> ScanLimits:
+    if not (args.exclude or args.include):
+        return limits
+    try:
+        return ScanLimits.model_validate({
+            **limits.model_dump(),
+            "exclude_globs": list(limits.exclude_globs | set(args.exclude)),
+            "include_globs": list(limits.include_globs | set(args.include)),
+        })
+    except ValidationError as exc:
+        msg = exc.errors()[0].get("msg", "invalid pattern")
+        raise _UsageError(f"argus: error: invalid --exclude/--include pattern: {msg}") from None
+
+
+def _print_warnings(stats: dict[str, int], limits: ScanLimits, err: TextIO) -> None:
+    for warning in build_warnings(stats, limits):
+        if warning.level == "warning":
+            print(f"argus: warning: {warning.message}", file=err)
 
 
 def _report_paths(args: argparse.Namespace) -> tuple[Path | None, Path | None]:
@@ -169,7 +216,7 @@ def _cmd_scan(
         return EXIT_USAGE
 
     try:
-        limits = load_limits(args.limits)
+        limits = _with_filters(load_limits(args.limits), args)
         rules = load_rules(args.rules)
     except (LimitsConfigError, RulesConfigError) as exc:
         print(f"argus: config error: {exc}", file=err)
@@ -204,6 +251,7 @@ def _cmd_scan(
 
     if not args.quiet:
         _print_summary(report, written, out)
+        _print_warnings(report.stats, limits, err)
         if report.stats.get("llm_errors"):
             print(
                 f"argus: warning: {report.stats['llm_errors']} LLM call(s) failed; "
@@ -214,6 +262,71 @@ def _cmd_scan(
         if not args.quiet:
             print(f"argus: findings at or above '{args.fail_on}' found", file=err)
         return EXIT_FINDINGS
+    return EXIT_OK
+
+
+def _cmd_agents(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    llm_factory: Callable[[ScanLimits], LLMClient],
+) -> int:
+    import asyncio
+
+    from argus.profile import default_state_dir
+    from argus.redblue import ExperienceStore, run_agents
+
+    if not args.path.is_dir():
+        print(f"argus: error: not a directory: {args.path}", file=err)
+        return EXIT_USAGE
+    try:
+        limits = _with_filters(load_limits(args.limits), args)
+        rules = load_rules(args.rules)
+    except (LimitsConfigError, RulesConfigError) as exc:
+        print(f"argus: config error: {exc}", file=err)
+        return EXIT_USAGE
+    try:
+        llm = llm_factory(limits) if args.llm else None
+    except LLMConfigError as exc:
+        print(f"argus: LLM config error: {exc}", file=err)
+        return EXIT_USAGE
+    memory = None if args.no_memory else ExperienceStore(default_state_dir())
+    try:
+        result = asyncio.run(run_agents(args.path, limits, rules, memory=memory, llm=llm))
+    except ReportSanitizationError as exc:
+        print(f"argus: refusing to print report: {exc}", file=err)
+        return EXIT_ERROR
+    except LLMConfigError as exc:
+        print(f"argus: LLM config error: {exc}", file=err)
+        return EXIT_USAGE
+    except OSError as exc:
+        print(f"argus: agents failed: {exc}", file=err)
+        return EXIT_ERROR
+
+    report = result.report
+    verdicts = {v.hypothesis_id: v for v in report.verdicts}
+    patches = {p.id: p for p in report.patches}
+    for h in report.hypotheses:
+        v = verdicts[h.id]
+        patch = f" patch={v.patch_assessment.value}" if v.patch_id else ""
+        print(f"[{h.severity.value}] {v.verdict.value:<14} {h.file_path}:{h.line_start} {h.title}{patch}", file=out)
+        if args.diffs and v.patch_id:
+            print(patches[v.patch_id].diff, file=out)
+    s = report.stats
+    print(
+        f"ARGUS agents: {s['hypotheses']} hypotheses, {s['patches']} patch previews, "
+        f"{s['verdict_confirmed']} confirmed, {s['verdict_false_positive']} false positives, "
+        f"{s['verdict_needs_review']} need review. No files were changed.",
+        file=out,
+    )
+    for warning in report.warnings:
+        print(f"argus: warning: {warning.message}", file=err)
+    if args.json_out:
+        try:
+            write_report(report.model_dump_json(indent=2), args.json_out)
+        except OSError as exc:
+            print(f"argus: cannot write {args.json_out}: {exc}", file=err)
+            return EXIT_ERROR
     return EXIT_OK
 
 
@@ -232,6 +345,8 @@ def main(
         args = parser.parse_args(argv)
         if args.command == "scan":
             return _cmd_scan(args, out, err, llm_factory or build_llm_client)
+        if args.command == "agents":
+            return _cmd_agents(args, out, err, llm_factory or build_llm_client)
     except _UsageError as exc:
         print(str(exc), file=err)
         return EXIT_USAGE

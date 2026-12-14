@@ -36,6 +36,7 @@ export function describeError(status, detail = null) {
       if (text.includes("too many allowed")) return "Слишком много разрешённых папок. Удалите ненужные и повторите.";
       if (text.includes("cannot be read")) return "Папку не удалось прочитать.";
       if (text.includes("may not exceed")) return "Лимит в запросе превышает серверный лимит.";
+      if (text.includes("confirm")) return "Нужно явное подтверждение действия.";
       if (text.includes("not a directory")) return "Указанный путь не является папкой.";
       if (text.includes("cannot be resolved")) return "Путь не удаётся разрешить (нет прав доступа или цикл ссылок).";
       if (text.includes("host")) return "Сервер отклонил заголовок Host. Откройте панель через http://127.0.0.1 или http://localhost.";
@@ -46,11 +47,19 @@ export function describeError(status, detail = null) {
       if (text.includes("web panel")) return "Панель доступна только с этого компьютера.";
       if (text.includes("X-Argus-Client") || text.includes("cross-origin")) return "Запрос отклонён: менять доступ к папкам можно только из панели ARGUS.";
       if (text.includes("no permission")) return "Нет прав на чтение этой папки.";
+      if (text.includes("symbolic link")) return "Патч не применён: путь к файлу проходит через символическую ссылку.";
+      if (text.includes("no longer inside")) return "Патч не применён: папка больше не входит в разрешённые.";
+      if (text.includes("SHANNON")) return "SHANNON можно запускать только против локального приложения (localhost) после явного включения.";
       return "Доступ запрещён: папка вне разрешённых каталогов. Разрешите доступ к ней в блоке «Папки для проверки» (или через ARGUS_API_ALLOWED_ROOTS).";
     case 404:
       if (text.includes("allowed list")) return "Этой папки уже нет в списке разрешённых.";
+      if (text.includes("patch")) return "Патч не найден или устарел. Запустите агентов заново.";
+      if (text.includes("SHANNON")) return "Запуск SHANNON не найден.";
       return "Папка не найдена. Проверьте путь.";
     case 409:
+      if (text.includes("already applied") || text.includes("already present")) return "Этот патч уже применён.";
+      if (text.includes("not applied")) return "Патч не применён, откатывать нечего.";
+      if (text.includes("changed")) return "Файл изменился после предпросмотра. Запустите агентов заново.";
       return "Эта папка задана на сервере (ARGUS_API_ALLOWED_ROOTS), убрать её из панели нельзя.";
     case 422:
       if (text.includes("api_key")) return "Ключ API выглядит некорректно: 20–512 символов без пробелов.";
@@ -62,6 +71,7 @@ export function describeError(status, detail = null) {
     case 503:
       if (text.includes("secure key storage")) return "На этом компьютере нет защищённого хранилища ключей (keyring). Задайте ключ переменной окружения ANTHROPIC_API_KEY.";
       if (text.includes("keyring") || text.includes("DPAPI") || text.includes("encrypted key")) return "Системное хранилище ключей отказало. Разблокируйте его или задайте ANTHROPIC_API_KEY.";
+      if (text.includes("SHANNON")) return "SHANNON недоступен: он не установлен или не настроен (ARGUS_SHANNON_CMD).";
       return "LLM-провайдер не настроен на сервере. Выключите LLM или настройте учётные данные.";
     case 500:
       if (text.includes("state file")) return "Не удалось сохранить настройки в ~/.argus/state.json. Проверьте права на домашнюю папку.";
@@ -80,13 +90,31 @@ export function validatePath(path, maxChars = 4096) {
   return null;
 }
 
+/** "dist/**, *.min.js" -> ["dist/**", "*.min.js"] (commas or new lines, blanks dropped, max 50). */
+export function parseGlobList(text) {
+  return String(text ?? "")
+    .split(/[,\n]/)
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0)
+    .slice(0, 50);
+}
+
+/** `{exclude, include}` for a request, or null when both are empty. */
+export function buildFilters(excludeText, includeText) {
+  const exclude = parseGlobList(excludeText);
+  const include = parseGlobList(includeText);
+  return exclude.length || include.length ? { exclude, include } : null;
+}
+
 /** Body of POST /scans. LLM is requested only if the user asked and the server allows it. */
-export function buildScanRequest(path, llmRequested, llmAvailable) {
-  return {
+export function buildScanRequest(path, llmRequested, llmAvailable, filters = null) {
+  const request = {
     path: String(path).trim(),
     format: "both",
     llm: Boolean(llmRequested && llmAvailable),
   };
+  if (filters) request.filters = filters;
+  return request;
 }
 
 export async function requestJson(url, init = {}, fetchImpl = globalThis.fetch) {
@@ -188,4 +216,35 @@ export function fetchLlmStatus(fetchImpl) {
 /** `{enabled: bool|null}` and/or `{api_key: string|null}`; applied without a restart. */
 export function updateLlm(update, fetchImpl) {
   return sendJson("PATCH", "/api/v1/llm", update, fetchImpl);
+}
+
+// --- Red -> Blue -> Analyst, patches, experience, SHANNON (all panel-only) ---
+
+export function runAgents(request, fetchImpl) {
+  return sendJson("POST", "/api/v1/agents/runs", request, fetchImpl);
+}
+
+export function fetchPatch(id, fetchImpl) {
+  return requestJson(`/api/v1/patches/${encodeURIComponent(id)}`, { method: "GET" }, fetchImpl);
+}
+
+/** Writes the file: only after the user confirmed it in the panel. */
+export function applyPatch(id, fetchImpl) {
+  return sendJson("POST", `/api/v1/patches/${encodeURIComponent(id)}/apply`, { confirm: true }, fetchImpl);
+}
+
+export function revertPatch(id, fetchImpl) {
+  return sendJson("POST", `/api/v1/patches/${encodeURIComponent(id)}/revert`, { confirm: true }, fetchImpl);
+}
+
+export function fetchExperience(fetchImpl) {
+  return requestJson("/api/v1/experience", { method: "GET" }, fetchImpl);
+}
+
+export function sendFeedback(feedback, fetchImpl) {
+  return sendJson("POST", "/api/v1/experience/feedback", feedback, fetchImpl);
+}
+
+export function fetchShannonStatus(fetchImpl) {
+  return requestJson("/api/v1/integrations/shannon", { method: "GET" }, fetchImpl);
 }
