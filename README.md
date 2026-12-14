@@ -4,7 +4,7 @@ Modular multi-agent security scanner for code, secrets and configurations
 (CLI + HTTP API), built around a deterministic core and an LLM verifier agent
 that filters out false positives.
 
-> Status: **Stage 1 — foundation** (data models, safe file collector, limits, tests).
+> Status: **Stage 2 — deterministic scanners** (safe file collector, secret detection with masking, dangerous-config checks; rules in `config/rules.yaml`, overridable via `ARGUS_RULES_PATH`).
 
 ## Quick start
 
