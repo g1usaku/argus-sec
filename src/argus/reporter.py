@@ -117,14 +117,17 @@ def build_report(
     findings: Iterable[Finding],
     rules: RulesConfig,
     generated_at: datetime | None = None,
+    extra_stats: dict[str, int] | None = None,
 ) -> ScanReport:
     clean = sorted((sanitize_finding(f, rules) for f in findings), key=_sort_key)
+    stats = compute_stats(collection, clean)
+    stats.update(extra_stats or {})
     return ScanReport(
         target_path=target,
         collected_files=list(collection.files),
         skipped_files=list(collection.skipped),
         findings=clean,
-        stats=compute_stats(collection, clean),
+        stats=stats,
         generated_at=generated_at or datetime.now(UTC),
         tool_version=__version__,
     )
@@ -175,6 +178,15 @@ def _location(f: Finding) -> str:
     return f"{_code(f.file_path)} {lines}"
 
 
+def _mode(stats: dict[str, int]) -> str:
+    if stats.get("llm_enabled"):
+        return (
+            "deterministic + LLM agents (Logic Auditor -> Verifier; "
+            "logic findings are reported only when confirmed or when verification failed)"
+        )
+    return "deterministic only (no LLM calls)"
+
+
 def render_markdown(report: ScanReport, rules: RulesConfig) -> str:
     s = report.stats
     out: list[str] = ["# ARGUS security report", ""]
@@ -182,7 +194,7 @@ def render_markdown(report: ScanReport, rules: RulesConfig) -> str:
         f"- **Target:** {_code(report.target_path)}",
         f"- **Generated:** {report.generated_at.isoformat() if report.generated_at else 'n/a'}",
         f"- **ARGUS version:** {report.tool_version or 'n/a'}",
-        "- **Mode:** deterministic (findings are not yet verified by the Verifier agent)",
+        f"- **Mode:** {_mode(s)}",
         "",
         "## Summary",
         "",
@@ -201,6 +213,15 @@ def render_markdown(report: ScanReport, rules: RulesConfig) -> str:
         f"| Verified / unverified | {s.get('findings_verified', 0)} / {s.get('findings_unverified', 0)} |",
         f"| Files collected | {s.get('collected_files', 0)} |",
         f"| Files skipped | {s.get('skipped_files', 0)} |",
+    ]
+    if s.get("llm_enabled"):
+        out += [
+            f"| LLM chunks audited | {s.get('llm_chunks_audited', 0)} / {s.get('llm_chunks', 0)} |",
+            f"| LLM candidates (confirmed / rejected / uncertain) | {s.get('llm_candidates', 0)} "
+            f"({s.get('llm_confirmed', 0)} / {s.get('llm_rejected', 0)} / {s.get('llm_uncertain', 0)}) |",
+            f"| LLM errors | {s.get('llm_errors', 0)} |",
+        ]
+    out += [
         "",
         f"## Findings ({len(report.findings)})",
         "",

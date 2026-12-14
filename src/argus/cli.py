@@ -1,26 +1,31 @@
 """ARGUS command-line interface.
 
-    argus scan PATH [--format both] [--output-dir reports] [--fail-on high]
+    argus scan PATH [--format both] [--output-dir reports] [--fail-on high] [--llm]
+
+The deterministic scan is the default and makes no network calls; --llm adds
+the Logic Auditor and Verifier agents (needs the [llm] extra and credentials).
 
 Exit codes (stable, documented for CI use):
     0  scan finished, no finding at or above --fail-on
     1  scan finished, at least one finding at or above --fail-on
-    2  usage or configuration error (bad flags, path, limits.yaml, rules.yaml)
+    2  usage or configuration error (flags, path, limits.yaml, rules.yaml, LLM setup)
     3  scan or report-writing failure (I/O error, sanitisation failure)
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
 
 from argus import __version__
+from argus.agents.client import LLMClient, LLMConfigError
 from argus.collector import LimitsConfigError, load_limits
 from argus.deterministic.rules import RulesConfigError, load_rules
-from argus.models import ScanReport, Severity
+from argus.models import ScanLimits, ScanReport, Severity
 from argus.pipeline import run_scan
 from argus.reporter import (
     REPORT_SUFFIX_JSON,
@@ -84,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="high",
         help="exit 1 if a finding of this severity or higher exists (default: high; 'none' never fails)",
     )
+    scan.add_argument(
+        "--llm",
+        action="store_true",
+        help="also run the LLM Logic Auditor and Verifier agents (off by default: costs tokens, "
+        "sends secret-masked code to the model provider)",
+    )
     scan.add_argument("-q", "--quiet", action="store_true", help="print nothing on success")
     return parser
 
@@ -111,6 +122,13 @@ def should_fail(report: ScanReport, fail_on: str) -> bool:
 def _print_summary(report: ScanReport, written: list[Path], out: TextIO) -> None:
     s = report.stats
     by_severity = ", ".join(f"{sev.value}={s.get(f'findings_{sev.value}', 0)}" for sev in Severity)
+    if s.get("llm_enabled"):
+        print(
+            f"LLM agents: {s.get('llm_chunks_audited', 0)}/{s.get('llm_chunks', 0)} chunks audited, "
+            f"{s.get('llm_confirmed', 0)} confirmed, {s.get('llm_rejected', 0)} rejected, "
+            f"{s.get('llm_errors', 0)} errors",
+            file=out,
+        )
     print(
         f"ARGUS scanned {s.get('collected_files', 0)} files "
         f"({s.get('skipped_files', 0)} skipped): "
@@ -121,7 +139,27 @@ def _print_summary(report: ScanReport, written: list[Path], out: TextIO) -> None
         print(f"  report: {path}", file=out)
 
 
-def _cmd_scan(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+def build_llm_client(limits: ScanLimits) -> LLMClient:
+    """Default production client: Claude provider + ARGUS safety envelope."""
+    from argus.agents.anthropic_provider import AnthropicProvider
+
+    try:
+        timeout = float(os.environ.get("ARGUS_LLM_TIMEOUT", "120"))
+    except ValueError as exc:
+        raise LLMConfigError("ARGUS_LLM_TIMEOUT must be a number of seconds") from exc
+    return LLMClient(
+        AnthropicProvider.from_env(),
+        max_concurrency=limits.max_concurrent_llm_requests,
+        timeout_s=timeout,
+    )
+
+
+def _cmd_scan(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    llm_factory: Callable[[ScanLimits], LLMClient],
+) -> int:
     json_path, md_path = _report_paths(args)
     if not args.path.is_dir():
         print(f"argus: error: not a directory: {args.path}", file=err)
@@ -134,8 +172,16 @@ def _cmd_scan(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         print(f"argus: config error: {exc}", file=err)
         return EXIT_USAGE
 
+    llm: LLMClient | None = None
+    if args.llm:
+        try:
+            llm = llm_factory(limits)
+        except LLMConfigError as exc:
+            print(f"argus: LLM config error: {exc}", file=err)
+            return EXIT_USAGE
+
     try:
-        report = run_scan(args.path, limits, rules)
+        report = run_scan(args.path, limits, rules, llm=llm)
         rendered: list[tuple[Path, str]] = []
         if json_path:
             rendered.append((json_path, render_json(report, rules)))
@@ -146,12 +192,21 @@ def _cmd_scan(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     except ReportSanitizationError as exc:
         print(f"argus: refusing to write report: {exc}", file=err)
         return EXIT_ERROR
+    except LLMConfigError as exc:
+        print(f"argus: LLM config error: {exc}", file=err)
+        return EXIT_USAGE
     except OSError as exc:
         print(f"argus: scan failed: {exc}", file=err)
         return EXIT_ERROR
 
     if not args.quiet:
         _print_summary(report, written, out)
+        if report.stats.get("llm_errors"):
+            print(
+                f"argus: warning: {report.stats['llm_errors']} LLM call(s) failed; "
+                "see llm_* stats in the report",
+                file=err,
+            )
     if should_fail(report, args.fail_on):
         if not args.quiet:
             print(f"argus: findings at or above '{args.fail_on}' found", file=err)
@@ -164,14 +219,16 @@ def main(
     *,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
+    llm_factory: Callable[[ScanLimits], LLMClient] | None = None,
 ) -> int:
+    """CLI entry point. ``llm_factory`` lets tests inject an offline LLM client."""
     out = stdout or sys.stdout
     err = stderr or sys.stderr
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
         if args.command == "scan":
-            return _cmd_scan(args, out, err)
+            return _cmd_scan(args, out, err, llm_factory or build_llm_client)
     except _UsageError as exc:
         print(str(exc), file=err)
         return EXIT_USAGE
