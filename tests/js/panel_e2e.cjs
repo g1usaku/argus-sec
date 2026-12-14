@@ -21,7 +21,11 @@ async function main() {
     await page.waitForFunction(() => document.getElementById("status-dot").dataset.state === "online");
     out.statusText = await page.textContent("#status-text");
     out.version = await page.textContent("#status-version");
+    await page.waitForFunction(() => document.getElementById("status-llm").textContent !== "");
     out.llmDisabled = await page.isDisabled("#scan-llm");
+    out.llmChecked = await page.isChecked("#scan-llm");
+    out.llmHeaderBefore = await page.textContent("#status-llm");
+    out.llmKeyBlockVisible = await page.isVisible("#llm-key-block");
     out.roots = await page.$$eval("#roots-list button", (els) => els.map((e) => e.textContent));
 
     // XSS fixture: snippets contain <img onerror> and <script>.
@@ -70,6 +74,27 @@ async function main() {
     await page.fill("#scan-path", "  ");
     await page.click("#scan-run");
     out.emptyMessage = await page.textContent("#scan-message");
+
+    // LLM switch: on/off and key save/clear, all without a server restart.
+    await page.check("#scan-llm");
+    await page.waitForFunction(() => document.getElementById("status-llm").textContent === "LLM: включен");
+    out.llmWarningVisible = await page.isVisible("#llm-warning");
+    out.llmHintOn = await page.textContent("#llm-hint");
+    await page.fill("#llm-key", "sk-ant-e2e-0000000000000000wxyz");
+    await page.press("#llm-key", "Enter");
+    await page.waitForFunction(() => document.getElementById("llm-key-status").textContent.includes("wxyz"));
+    out.llmKeyStatus = await page.textContent("#llm-key-status");
+    out.llmKeyBlockAfterSave = await page.isVisible("#llm-key-block");
+    out.llmPageHasKey = (await page.content()).includes("sk-ant-e2e-0000000000000000wxyz");
+    out.scanMessageAfterEnter = await page.textContent("#scan-message");
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById("status-llm").textContent === "LLM: включен");
+    out.llmCheckedAfterReload = await page.isChecked("#scan-llm");
+    await page.click("#llm-key-clear");
+    await page.waitForSelector("#llm-key-block:not([hidden])");
+    await page.uncheck("#scan-llm");
+    await page.waitForFunction(() => document.getElementById("status-llm").textContent === "LLM: выключен");
+    out.llmHeaderAfter = await page.textContent("#status-llm");
   } finally {
     await browser.close();
   }

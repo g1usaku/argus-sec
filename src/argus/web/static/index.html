@@ -24,23 +24,90 @@
   </header>
 
   <main class="layout">
+    <section class="panel" id="access" aria-labelledby="access-title">
+      <div class="section-head">
+        <h2 id="access-title">Папки для проверки</h2>
+        <button type="button" id="access-open">+ Разрешить доступ к папке</button>
+      </div>
+
+      <div class="access-banner" id="access-banner" role="region" aria-labelledby="access-banner-title" hidden>
+        <div class="section-head">
+          <h3 id="access-banner-title">Разрешить доступ к папкам компьютера</h3>
+          <button type="button" class="link-button" id="access-close">Скрыть</button>
+        </div>
+        <p class="hint">
+          ARGUS открывает и сканирует только те папки, к которым вы разрешили доступ.
+          Список хранится только на этом компьютере, в вашем профиле: <code id="state-file"></code>
+        </p>
+        <div class="suggestions" id="suggestions" role="group" aria-label="Папки и диски этого компьютера"></div>
+        <form id="custom-root-form" class="custom-root" autocomplete="off" novalidate>
+          <label class="field-label" for="custom-root">Или укажите свою папку</label>
+          <div class="inline-field">
+            <input id="custom-root" type="text" spellcheck="false" placeholder="C:\Users\Имя\Projects или /home/имя/code">
+            <button type="submit" class="primary" id="custom-root-add">Разрешить доступ</button>
+          </div>
+        </form>
+      </div>
+      <p class="scan-message" id="access-message" role="status" aria-live="polite"></p>
+
+      <div class="hint" id="roots-hint">
+        <span id="roots-hint-text">Можно сканировать только папки внутри разрешённых каталогов.</span>
+        <ul class="roots" id="roots-list"></ul>
+      </div>
+
+      <div class="explorer" id="explorer" aria-busy="false">
+        <div class="explorer-bar">
+          <button type="button" id="explorer-up" title="На уровень выше">↑ Наверх</button>
+          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Путь к папке"></nav>
+          <button type="button" id="explorer-refresh" title="Перечитать папку с диска">⟳ Обновить список</button>
+        </div>
+        <div class="explorer-tools">
+          <label class="search">
+            <span class="visually-hidden">Фильтр по имени папки</span>
+            <input type="search" id="explorer-filter" placeholder="Фильтр по имени папки">
+          </label>
+          <label class="toggle small">
+            <input type="checkbox" id="explorer-hidden">
+            <span>Скрытые папки</span>
+          </label>
+        </div>
+        <div class="explorer-current">
+          <code id="explorer-current">Выберите разрешённую папку</code>
+          <button type="button" class="primary" id="explorer-scan" disabled>Сканировать эту папку</button>
+        </div>
+        <p class="scan-message" id="explorer-message" role="status" aria-live="polite"></p>
+        <ul class="folder-list" id="explorer-list" aria-label="Вложенные папки"></ul>
+        <p class="meta" id="explorer-status" aria-live="polite"></p>
+      </div>
+    </section>
+
     <section class="panel" aria-labelledby="scan-title">
       <h2 id="scan-title">Запуск проверки</h2>
       <form id="scan-form" class="scan-form" autocomplete="off" novalidate>
         <label class="field-label" for="scan-path">Путь к папке на этом компьютере</label>
         <input id="scan-path" name="path" type="text" spellcheck="false" required
-               placeholder="/home/user/code/my-repo" aria-describedby="roots-hint">
-        <div class="hint" id="roots-hint">
-          <span id="roots-hint-text">Можно сканировать только папки внутри разрешённых каталогов (ARGUS_API_ALLOWED_ROOTS).</span>
-          <ul class="roots" id="roots-list"></ul>
-        </div>
+               placeholder="/home/user/code/my-repo" aria-describedby="path-hint">
+        <p class="hint" id="path-hint">Выберите папку в проводнике выше или вставьте путь вручную.</p>
 
         <div class="llm-row">
           <label class="toggle">
             <input type="checkbox" id="scan-llm" disabled>
             <span>Использовать LLM-агентов (Logic Auditor и Verifier)</span>
           </label>
-          <p class="hint" id="llm-hint">LLM-режим выключен на сервере (нужен ARGUS_API_ENABLE_LLM=1).</p>
+          <p class="hint" id="llm-hint">Проверяю LLM-режим…</p>
+          <div class="llm-key" id="llm-key-block" hidden>
+            <label class="field-label" for="llm-key">Ключ API Anthropic</label>
+            <div class="inline-field">
+              <input id="llm-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+              <button type="button" id="llm-key-save">Сохранить ключ</button>
+            </div>
+            <p class="hint">Ключ хранится только в вашем профиле (~/.argus/state.json), не попадает в репозиторий и не показывается целиком.</p>
+          </div>
+          <div class="llm-key-status">
+            <span class="hint" id="llm-key-status"></span>
+            <button type="button" class="link-button" id="llm-key-clear" hidden>Очистить ключ</button>
+          </div>
+          <p class="scan-message" id="llm-message" role="status" aria-live="polite"></p>
           <p class="warning" id="llm-warning" hidden>
             Внимание: LLM-режим отправляет замаскированные фрагменты кода провайдеру и расходует токены.
           </p>

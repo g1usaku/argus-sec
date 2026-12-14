@@ -230,3 +230,8 @@ reports/
 # Never commit real environment files; .env.example is the template
 .env.*
 !.env.example
+# Per-user ARGUS state (allowed folders, panel settings) lives in ~/.argus,
+# never in the repository
+.argus/
+*allowed_roots*.json
+state.json

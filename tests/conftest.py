@@ -59,3 +59,11 @@ VULNERABLE_RAW_SECRETS = (
 @pytest.fixture
 def vulnerable_raw_secrets() -> tuple[str, ...]:
     return VULNERABLE_RAW_SECRETS
+
+
+@pytest.fixture(autouse=True)
+def isolated_user_state(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Every test gets its own empty ARGUS_STATE_DIR: never the real ~/.argus."""
+    state_dir = tmp_path_factory.mktemp("argus_state")
+    monkeypatch.setenv("ARGUS_STATE_DIR", str(state_dir))
+    return state_dir

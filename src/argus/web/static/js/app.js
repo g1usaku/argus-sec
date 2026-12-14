@@ -1,14 +1,17 @@
 // Entry point: wires the status bar, scan form, summary, findings and export.
 
 import { ApiError, NETWORK_ERROR, buildScanRequest, fetchHealth, fetchPanelConfig, runScan, validatePath } from "./api.js";
-import { byId, clear, el, setText } from "./dom.js";
+import { byId, setText } from "./dom.js";
 import { reportBaseName, reportJsonText, downloadText } from "./export.js";
+import { initFolderAccess, setExplorerBusy } from "./explorer.js";
 import { currentFilters, renderFindings, setupFilters } from "./findings.js";
+import { initLlm, loadLlm, setLlmBusy } from "./llm.js";
 import { normalizeFinding } from "./model.js";
 import { renderSummary } from "./summary.js";
 
 const state = {
   llmAvailable: false,
+  busy: false,
   maxPathChars: 4096,
   findings: [],
   report: null,
@@ -21,14 +24,9 @@ function setStatus(kind, text) {
   byId("status-retry").hidden = kind !== "offline";
 }
 
+// The LLM switch (llm.js) reports the live server state here.
 function setLlmAvailability(available) {
   state.llmAvailable = available;
-  const toggle = byId("scan-llm");
-  toggle.disabled = !available;
-  if (!available) toggle.checked = false;
-  byId("llm-hint").hidden = available;
-  byId("llm-warning").hidden = !(available && toggle.checked);
-  setText(byId("status-llm"), available ? "LLM: доступен" : "LLM: выключен");
 }
 
 async function loadStatus() {
@@ -37,41 +35,25 @@ async function loadStatus() {
     const health = await fetchHealth();
     setStatus(health.status === "ok" ? "online" : "offline", health.status === "ok" ? "Сервер доступен" : "Сервер отвечает с ошибкой");
     setText(byId("status-version"), typeof health.version === "string" ? `версия ${health.version}` : "");
-    setLlmAvailability(health.llm_available === true);
+    await loadLlm();
   } catch (error) {
     setStatus("offline", error instanceof ApiError ? error.message : "Сервер недоступен");
     setText(byId("status-version"), "");
-    setLlmAvailability(false);
     return;
   }
   try {
     const config = await fetchPanelConfig();
-    renderRoots(Array.isArray(config.allowed_roots) ? config.allowed_roots : []);
     if (Number.isInteger(config.max_path_chars)) state.maxPathChars = config.max_path_chars;
   } catch {
-    renderRoots([]);
+    // Defaults are fine; the server validates every path anyway.
   }
 }
 
-function renderRoots(roots) {
-  const list = byId("roots-list");
-  clear(list);
-  const paths = roots.filter((r) => typeof r === "string");
-  for (const root of paths) {
-    const button = el("button", { className: "root", text: root, attrs: { type: "button", title: "Подставить в поле пути" } });
-    button.addEventListener("click", () => {
-      const input = byId("scan-path");
-      input.value = root;
-      input.focus();
-    });
-    list.append(el("li", {}, [button]));
-  }
-  setText(
-    byId("roots-hint-text"),
-    paths.length
-      ? "Разрешённые каталоги (ARGUS_API_ALLOWED_ROOTS), можно выбрать папку внутри любого из них:"
-      : "Можно сканировать только папки внутри разрешённых каталогов (ARGUS_API_ALLOWED_ROOTS).",
-  );
+/** Called by the folder explorer: put the folder into the form and start the scan. */
+function scanFolder(path) {
+  if (state.busy) return;
+  byId("scan-path").value = path;
+  byId("scan-form").requestSubmit();
 }
 
 function setMessage(kind, text) {
@@ -81,12 +63,14 @@ function setMessage(kind, text) {
 }
 
 function setBusy(busy) {
+  state.busy = busy;
+  setExplorerBusy(busy);
   const button = byId("scan-run");
   button.disabled = busy;
   setText(button, busy ? "Сканирование…" : "Запустить скан");
   byId("scan-form").setAttribute("aria-busy", busy ? "true" : "false");
   byId("scan-path").disabled = busy;
-  byId("scan-llm").disabled = busy || !state.llmAvailable;
+  setLlmBusy(busy);
 }
 
 function showResults(body) {
@@ -138,12 +122,13 @@ function onDownload(kind) {
 
 function init() {
   byId("scan-form").addEventListener("submit", onSubmit);
-  byId("scan-llm").addEventListener("change", () => setLlmAvailability(state.llmAvailable));
+  initLlm({ onChange: setLlmAvailability });
   byId("status-retry").addEventListener("click", loadStatus);
   byId("download-json").addEventListener("click", () => onDownload("json"));
   byId("download-md").addEventListener("click", () => onDownload("md"));
   setupFilters(() => renderFindings(state.findings, currentFilters()));
   loadStatus();
+  initFolderAccess({ onScan: scanFolder });
 }
 
 init();

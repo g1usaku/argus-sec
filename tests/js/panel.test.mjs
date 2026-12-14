@@ -6,13 +6,29 @@ import { test } from "node:test";
 
 import {
   ApiError,
+  CLIENT_HEADERS,
   NETWORK_ERROR,
+  addRoot,
+  browseFolder,
+  browseUrl,
   buildScanRequest,
   describeError,
   requestJson,
+  removeRoot,
   runScan,
+  saveSettings,
+  updateLlm,
   validatePath,
 } from "../../src/argus/web/static/js/api.js";
+import {
+  filterEntries,
+  formatModified,
+  normalizeListing,
+  normalizeRoots,
+  pluralFolders,
+  shouldAutoRefresh,
+} from "../../src/argus/web/static/js/folders.js";
+import { llmView } from "../../src/argus/web/static/js/llm.js";
 import { isSafeAttribute } from "../../src/argus/web/static/js/dom.js";
 import { reportBaseName, reportJsonText } from "../../src/argus/web/static/js/export.js";
 import {
@@ -48,7 +64,7 @@ test("validatePath mirrors the server's rules", () => {
 test("describeError covers every documented status and connection loss", () => {
   assert.match(describeError(NETWORK_ERROR), /Нет связи/);
   assert.match(describeError(403, "path is outside the directories this server may scan"), /ARGUS_API_ALLOWED_ROOTS/);
-  assert.match(describeError(403, "LLM mode is disabled on this server"), /ARGUS_API_ENABLE_LLM/);
+  assert.match(describeError(403, "LLM mode is disabled on this server"), /Использовать LLM-агентов/);
   assert.match(describeError(404, "path does not exist"), /не найдена/);
   assert.match(describeError(422, [{ loc: ["body", "path"], msg: "String should have at least 1 character" }]), /at least 1/);
   assert.match(describeError(429, "another scan is running"), /другое сканирование/);
@@ -153,4 +169,120 @@ test("only inert attributes may be set from data", () => {
     assert.equal(isSafeAttribute(name), false, name);
   }
   assert.equal(isSafeAttribute("data-severity"), true);
+});
+
+test("folder access calls send the panel header on every change", async () => {
+  let f = fakeFetch(201, { roots: [] });
+  await addRoot("  /home/me/code ", f.impl);
+  assert.equal(f.calls[0].url, "/api/v1/roots");
+  assert.equal(f.calls[0].init.method, "POST");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], CLIENT_HEADERS["X-Argus-Client"]);
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { path: "/home/me/code" });
+
+  f = fakeFetch(200, { roots: [] });
+  await removeRoot("C:\\Users\\me & co", f.impl);
+  assert.equal(f.calls[0].init.method, "DELETE");
+  assert.equal(f.calls[0].url, "/api/v1/roots?path=C%3A%5CUsers%5Cme+%26+co");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+
+  f = fakeFetch(200, { settings: {} });
+  await saveSettings({ show_hidden: true }, f.impl);
+  assert.equal(f.calls[0].init.method, "PUT");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+});
+
+test("browse URLs encode the path and never cache", async () => {
+  assert.equal(browseUrl(), "/api/v1/browse");
+  assert.equal(browseUrl("/a b/#x"), "/api/v1/browse?path=%2Fa+b%2F%23x");
+  assert.equal(browseUrl("/a", true), "/api/v1/browse?path=%2Fa&show_hidden=true");
+  const f = fakeFetch(200, { entries: [] });
+  await browseFolder("/a", false, f.impl);
+  assert.equal(f.calls[0].init.cache, "no-store");
+  assert.equal(f.calls[0].init.method, "GET");
+});
+
+test("describeError explains folder access failures", () => {
+  assert.match(describeError(403, "missing X-Argus-Client header"), /только из панели/);
+  assert.match(describeError(403, "folder access from the web panel is disabled (ARGUS_API_ENABLE_UI=0)"), /ARGUS_API_ENABLE_UI/);
+  assert.match(describeError(409, "configured on the server"), /задана на сервере/);
+  assert.match(describeError(400, "path must be absolute"), /полный путь/);
+  assert.match(describeError(500, "cannot save settings to the user state file"), /state\.json/);
+  assert.match(describeError(403, "path is outside the directories this server may scan"), /Папки для проверки/);
+});
+
+test("filterEntries matches folder names case-insensitively", () => {
+  const entries = [{ name: "My-App", path: "/p/My-App" }, { name: "Проекты", path: "/p/Проекты" }, { name: 5, path: "/x" }, null];
+  assert.deepEqual(filterEntries(entries, "").map((e) => e.name), ["My-App", "Проекты"]);
+  assert.deepEqual(filterEntries(entries, " app ").map((e) => e.name), ["My-App"]);
+  assert.deepEqual(filterEntries(entries, "проЕК").map((e) => e.name), ["Проекты"]);
+  assert.deepEqual(filterEntries(undefined, "x"), []);
+});
+
+test("normalizeRoots and normalizeListing ignore malformed data", () => {
+  const roots = normalizeRoots({
+    roots: [{ path: "/a", source: "user", available: true, removable: true }, { path: 1 }, { path: "/b", source: "evil" }],
+    needs_setup: false, state_file: "/home/me/.argus/state.json",
+  });
+  assert.deepEqual(roots.roots.map((r) => [r.path, r.source, r.available, r.removable]),
+    [["/a", "user", true, true], ["/b", "server", false, false]]);
+  assert.equal(roots.stateFile, "/home/me/.argus/state.json");
+  assert.equal(normalizeRoots(null).roots.length, 0);
+
+  const listing = normalizeListing({ current_path: "/a/b", parent_path: "/a", breadcrumbs: [{ name: "a", path: "/a" }, {}],
+    entries: [{ name: "c", path: "/a/b/c" }], truncated: true });
+  assert.equal(listing.current, "/a/b");
+  assert.equal(listing.breadcrumbs.length, 1);
+  assert.equal(listing.truncated, true);
+  assert.equal(normalizeListing({}).current, null);
+});
+
+test("folder helpers: dates, plurals, refresh throttling", () => {
+  assert.equal(formatModified("nonsense"), "");
+  assert.equal(formatModified(null), "");
+  assert.match(formatModified("2026-12-14T19:26:40Z"), /2026/);
+  assert.equal(pluralFolders(1), "1 папка");
+  assert.equal(pluralFolders(3), "3 папки");
+  assert.equal(pluralFolders(11), "11 папок");
+  assert.equal(pluralFolders(25), "25 папок");
+  assert.equal(shouldAutoRefresh(null, 0, false), true);
+  assert.equal(shouldAutoRefresh(1000, 1500, false), false);
+  assert.equal(shouldAutoRefresh(1000, 2500, false), true);
+  assert.equal(shouldAutoRefresh(1000, 9000, true), false);
+});
+
+test("updateLlm sends PATCH with the panel header", async () => {
+  const f = fakeFetch(200, { enabled: true });
+  await updateLlm({ enabled: true }, f.impl);
+  assert.equal(f.calls[0].url, "/api/v1/llm");
+  assert.equal(f.calls[0].init.method, "PATCH");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { enabled: true });
+  assert.match(describeError(422, [{ loc: ["body", "api_key"], msg: "Value error, api_key must be 20-512" }]), /Ключ API/);
+});
+
+test("llmView: checkbox, header, hint and key block follow the server state", () => {
+  const off = llmView({ enabled: false, has_api_key: false, key_source: null, provider_installed: true });
+  assert.equal(off.checked, false);
+  assert.equal(off.disabled, false);
+  assert.equal(off.header, "LLM: выключен");
+  assert.equal(off.showKeyInput, true);
+  assert.match(off.hint, /перезапуск сервера не нужен/);
+
+  const onNoKey = llmView({ enabled: true, has_api_key: false });
+  assert.equal(onNoKey.header, "LLM: включен");
+  assert.equal(onNoKey.warning, true);
+  assert.match(onNoKey.hint, /ключ API не найден/);
+
+  const saved = llmView({ enabled: true, has_api_key: true, key_source: "state", key_hint: "…WXYZ", provider_installed: false });
+  assert.equal(saved.showKeyInput, false);
+  assert.equal(saved.showClear, true);
+  assert.match(saved.keyText, /…WXYZ/);
+  assert.match(saved.hint, /pip install/);
+
+  const env = llmView({ enabled: false, has_api_key: true, key_source: "env", key_hint: "…abcd" });
+  assert.equal(env.showClear, false);
+  assert.match(env.keyText, /окружения/);
+
+  assert.equal(llmView(null).disabled, true);
+  assert.equal(llmView({ enabled: true, has_api_key: true }, { busy: true }).disabled, true);
 });

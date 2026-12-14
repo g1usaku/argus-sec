@@ -57,7 +57,13 @@ built to run safely on an ordinary laptop.
 | `reporter.py` | `ScanReport` + stats, JSON/Markdown rendering, two-pass secret sanitisation, safe file writes |
 | `pipeline.py` | `run_scan` / `run_scan_async`: the single end-to-end path for CLI and API |
 | `cli.py` | `argus scan` |
-| `api.py` | FastAPI app: `GET /health`, `POST /scans` |
+| `api/__init__.py` | FastAPI app: `GET /health`, `POST /scans` |
+| `api/roots_manager.py` | Allowed roots: `ARGUS_API_ALLOWED_ROOTS` + the user's folders from `~/.argus/state.json` (atomic writes), system entry points (home, Desktop, Downloads, Documents, drives) |
+| `api/paths.py` | Shared path validation (`..`/symlink escapes, roots containment) for scans, browsing and roots |
+| `api/browse.py` | Live directory listing for the explorer (no cache) |
+| `api/llm.py` | LLM switch for the panel (`GET`/`PATCH /api/v1/llm`): live on/off and a locally saved API key |
+| `api/guards.py` | Shared guards for panel endpoints (UI enabled, loopback, `X-Argus-Client`, same origin) |
+| `api/folders.py` | Panel endpoints `/api/v1/roots`, `/api/v1/roots/suggestions`, `/api/v1/browse`, `/api/v1/settings` |
 | `web/` | Local web panel for `argus-api`: routes and static whitelist (`routes.py`), Host/loopback guards and CSP (`security.py`), plain HTML/CSS/ES modules (`static/`) |
 
 ## Quick start
@@ -113,7 +119,7 @@ holds a `summary` plus the sanitised `report` and/or `markdown`.
 |---|---|
 | 200 | scan finished (findings are data, not errors) |
 | 400 | path is not a directory, or a limit exceeds the server's limit |
-| 403 | path outside `ARGUS_API_ALLOWED_ROOTS` (symlinks resolved first), or LLM mode disabled on the server |
+| 403 | path outside the allowed roots (`ARGUS_API_ALLOWED_ROOTS` + folders allowed in the panel; symlinks resolved first), or LLM mode disabled on the server |
 | 404 | path does not exist |
 | 422 | malformed request (submitted values are never echoed back) |
 | 429 | another scan is running |
@@ -131,13 +137,27 @@ or bundler needed at runtime):
 
 ```bash
 pip install -e ".[api]"
-ARGUS_API_ALLOWED_ROOTS=$HOME/code argus-api
+argus-api
 # open http://127.0.0.1:8000/ui/
 ```
 
+* **Folder access** («Папки для проверки»): on first start the panel asks
+  «Разрешить доступ к папкам компьютера» and offers one-click access to the home
+  folder, Desktop, Downloads, Documents and local drives (`C:\`, `D:\`, … on
+  Windows), or any folder you type. No restart and no `ARGUS_API_ALLOWED_ROOTS`
+  in PowerShell needed; the server variable still works and is merged in.
+* **Explorer**: after access is granted, click through folders (breadcrumbs,
+  «Наверх», name filter, hidden folders toggle) and press «Сканировать эту папку»
+  or «Выбрать и сканировать» on a row. Every listing is read from disk at request
+  time, so a project you just downloaded or unpacked appears after «Обновить
+  список» or simply when you come back to the tab.
+* **LLM switch**: the checkbox «Использовать LLM-агентов» turns Logic Auditor
+  and Verifier on or off for the next scans right away, no restart and no
+  `ARGUS_API_ENABLE_LLM=1` needed. If no key is found in the environment
+  (`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`), a password field lets you save
+  one to your profile (and clear it again).
 * **Status bar**: server availability, ARGUS version, whether LLM mode is allowed.
-* **Scan**: enter a folder path (the allowed roots are listed and can be clicked to
-  fill the field), optionally enable LLM (only possible when the server sets
+* **Scan**: the folder picked in the explorer (or a pasted path), optionally enable LLM (only possible when the server sets
   `ARGUS_API_ENABLE_LLM=1`; costs tokens), press «Запустить скан». API errors
   (`403`, `404`, `422`, `429`, `503`, lost connection) are shown as readable messages.
 * **Summary**: counts by severity and category, verified vs. unverified findings,
@@ -155,9 +175,42 @@ no third-party origins). The `/ui/` routes answer loopback clients only, and the
 whole API rejects requests whose `Host` header is not trusted, which blocks
 DNS-rebinding attacks from other websites open in the browser.
 
+**Where your folder list lives.** Folders you allow and panel preferences are
+stored per OS user in `~/.argus/state.json` (`C:\Users\<name>\.argus\state.json`
+on Windows), never in the repository: every person gets their own empty file on
+first start, `.argus/` and `state.json` are git-ignored, writes are atomic and the
+file is private (`0600`) on macOS/Linux. Saved folders that do not exist on this
+machine are shown as unavailable and ignored. `ARGUS_STATE_DIR` moves the file
+(tests use it so they never touch a real profile).
+
+The folder endpoints answer only when the panel is enabled and only to loopback
+clients; changing the list also requires the panel's `X-Argus-Client` header and a
+same-origin request, so another website open in the browser cannot grant itself
+access. They are hidden from `/docs`:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/roots` | merged roots (`source`: `server` / `user`, `available`), `needs_setup`, `state_file` |
+| `POST /api/v1/roots` `{"path": "..."}` | allow a folder (absolute, existing directory) |
+| `DELETE /api/v1/roots?path=...` | revoke a folder you allowed (`409` for server roots) |
+| `GET /api/v1/roots/suggestions` | home, Desktop, Downloads, Documents, drives, each with `granted` |
+| `GET /api/v1/browse[?path=...]` | no path: the roots; with path: `current_path`, `parent_path`, `breadcrumbs`, sorted `entries` (`name`, `path`, `modified_at`); `403` outside the roots |
+| `GET` / `PUT /api/v1/settings` | `last_browse_path`, `show_hidden` |
+| `GET /api/v1/llm` | `enabled`, `source` (`env` / `user`), `env_enabled`, `configured_provider`, `provider_installed`, `has_api_key`, `key_source` (`env` / `state`), `key_hint` (last 4 characters) |
+| `PATCH /api/v1/llm` `{"enabled": true\|false\|null, "api_key": "..."\|null}` | switch LLM mode (`null` = follow `ARGUS_API_ENABLE_LLM`), save or clear the key |
+
+**LLM mode, effective rule** (checked on every scan): with the panel off
+(`ARGUS_API_ENABLE_UI=0`) only `ARGUS_API_ENABLE_LLM` counts, as before;
+otherwise the user's checkbox choice wins and, if they never touched it,
+`ARGUS_API_ENABLE_LLM` decides. A scan still has to ask for `"llm": true`. A key
+saved in the panel is stored in `~/.argus/state.json` (private file, outside
+the repository), takes precedence over the environment, and is never sent back:
+responses only say whether a key exists and show its last four characters.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `ARGUS_API_ENABLE_UI` | `1` | `0` turns the panel off (API only) |
+| `ARGUS_API_ENABLE_UI` | `1` | `0` turns the panel off (API only) and with it the folder endpoints |
+| `ARGUS_STATE_DIR` | `~/.argus` | where the per-user `state.json` is kept |
 | `ARGUS_API_TRUSTED_HOSTS` | *(empty)* | extra `Host` names to accept, comma-separated (`127.0.0.1`, `localhost`, `::1` and a specific `ARGUS_API_HOST` are always trusted; `*` disables the check) |
 
 ## Keeping false positives down
