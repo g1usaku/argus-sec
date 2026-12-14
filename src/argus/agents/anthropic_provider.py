@@ -36,6 +36,7 @@ class AnthropicProvider:
         model: str = DEFAULT_MODEL,
         effort: str = DEFAULT_EFFORT,
         client: Any | None = None,
+        api_key: str | None = None,
     ) -> None:
         if effort not in EFFORT_LEVELS:
             raise LLMConfigError(f"unknown effort level {effort!r}")
@@ -48,16 +49,21 @@ class AnthropicProvider:
                 raise LLMConfigError(
                     "LLM mode needs the 'anthropic' package: pip install -e \".[llm]\""
                 ) from exc
-            # Credentials resolve from the environment: ANTHROPIC_API_KEY,
-            # ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile.
-            client = anthropic.AsyncAnthropic(max_retries=0)
+            # Credentials resolve from the environment (ANTHROPIC_API_KEY,
+            # ANTHROPIC_AUTH_TOKEN or an `ant auth login` profile) unless a key
+            # saved in the user's local ARGUS profile is passed explicitly.
+            if api_key:
+                client = anthropic.AsyncAnthropic(api_key=api_key, max_retries=0)
+            else:
+                client = anthropic.AsyncAnthropic(max_retries=0)
         self._client = client
 
     @classmethod
-    def from_env(cls) -> AnthropicProvider:
+    def from_env(cls, api_key: str | None = None) -> AnthropicProvider:
         return cls(
             model=os.environ.get("ARGUS_LLM_MODEL", DEFAULT_MODEL),
             effort=os.environ.get("ARGUS_LLM_EFFORT", DEFAULT_EFFORT),
+            api_key=api_key,
         )
 
     async def complete(self, request: LLMRequest) -> str:

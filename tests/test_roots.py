@@ -82,7 +82,12 @@ def test_clean_start_creates_empty_private_state(isolated_user_state: Path) -> N
     assert manager.list_roots() == [] and manager.effective_roots() == []
     assert manager.ensure_initialized()
     data = json.loads(manager.state_file.read_text(encoding="utf-8"))
-    assert data == {"version": 1, "allowed_roots": [], "ui": {"last_browse_path": None, "show_hidden": False}}
+    assert data == {
+        "version": 1,
+        "allowed_roots": [],
+        "ui": {"last_browse_path": None, "show_hidden": False},
+        "llm": {"enabled": None, "api_key": None, "updated_at": None},
+    }
     if os.name != "nt":
         assert (manager.state_file.stat().st_mode & 0o777) == 0o600
 

@@ -61,6 +61,8 @@ built to run safely on an ordinary laptop.
 | `api/roots_manager.py` | Allowed roots: `ARGUS_API_ALLOWED_ROOTS` + the user's folders from `~/.argus/state.json` (atomic writes), system entry points (home, Desktop, Downloads, Documents, drives) |
 | `api/paths.py` | Shared path validation (`..`/symlink escapes, roots containment) for scans, browsing and roots |
 | `api/browse.py` | Live directory listing for the explorer (no cache) |
+| `api/llm.py` | LLM switch for the panel (`GET`/`PATCH /api/v1/llm`): live on/off and a locally saved API key |
+| `api/guards.py` | Shared guards for panel endpoints (UI enabled, loopback, `X-Argus-Client`, same origin) |
 | `api/folders.py` | Panel endpoints `/api/v1/roots`, `/api/v1/roots/suggestions`, `/api/v1/browse`, `/api/v1/settings` |
 | `web/` | Local web panel for `argus-api`: routes and static whitelist (`routes.py`), Host/loopback guards and CSP (`security.py`), plain HTML/CSS/ES modules (`static/`) |
 
@@ -149,6 +151,11 @@ argus-api
   or «Выбрать и сканировать» on a row. Every listing is read from disk at request
   time, so a project you just downloaded or unpacked appears after «Обновить
   список» or simply when you come back to the tab.
+* **LLM switch**: the checkbox «Использовать LLM-агентов» turns Logic Auditor
+  and Verifier on or off for the next scans right away, no restart and no
+  `ARGUS_API_ENABLE_LLM=1` needed. If no key is found in the environment
+  (`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`), a password field lets you save
+  one to your profile (and clear it again).
 * **Status bar**: server availability, ARGUS version, whether LLM mode is allowed.
 * **Scan**: the folder picked in the explorer (or a pasted path), optionally enable LLM (only possible when the server sets
   `ARGUS_API_ENABLE_LLM=1`; costs tokens), press «Запустить скан». API errors
@@ -189,6 +196,16 @@ access. They are hidden from `/docs`:
 | `GET /api/v1/roots/suggestions` | home, Desktop, Downloads, Documents, drives, each with `granted` |
 | `GET /api/v1/browse[?path=...]` | no path: the roots; with path: `current_path`, `parent_path`, `breadcrumbs`, sorted `entries` (`name`, `path`, `modified_at`); `403` outside the roots |
 | `GET` / `PUT /api/v1/settings` | `last_browse_path`, `show_hidden` |
+| `GET /api/v1/llm` | `enabled`, `source` (`env` / `user`), `env_enabled`, `configured_provider`, `provider_installed`, `has_api_key`, `key_source` (`env` / `state`), `key_hint` (last 4 characters) |
+| `PATCH /api/v1/llm` `{"enabled": true\|false\|null, "api_key": "..."\|null}` | switch LLM mode (`null` = follow `ARGUS_API_ENABLE_LLM`), save or clear the key |
+
+**LLM mode, effective rule** (checked on every scan): with the panel off
+(`ARGUS_API_ENABLE_UI=0`) only `ARGUS_API_ENABLE_LLM` counts, as before;
+otherwise the user's checkbox choice wins and, if they never touched it,
+`ARGUS_API_ENABLE_LLM` decides. A scan still has to ask for `"llm": true`. A key
+saved in the panel is stored in `~/.argus/state.json` (private file, outside
+the repository), takes precedence over the environment, and is never sent back:
+responses only say whether a key exists and show its last four characters.
 
 | Variable | Default | Purpose |
 |---|---|---|

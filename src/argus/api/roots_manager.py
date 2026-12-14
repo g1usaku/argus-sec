@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import string
 import sys
 import tempfile
@@ -49,6 +50,10 @@ SOURCE_USER = "user"
 
 # Panel preferences that may be stored. Anything else is rejected by the API.
 DEFAULT_UI_SETTINGS: dict[str, Any] = {"last_browse_path": None, "show_hidden": False}
+# LLM switch from the panel: enabled None = follow ARGUS_API_ENABLE_LLM.
+DEFAULT_LLM_SETTINGS: dict[str, Any] = {"enabled": None, "api_key": None, "updated_at": None}
+MAX_API_KEY_CHARS = 512
+API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{20,%d}$" % MAX_API_KEY_CHARS)
 
 
 def default_state_dir() -> Path:
@@ -121,7 +126,12 @@ class RootsManager:
 
     @staticmethod
     def _empty_state() -> dict[str, Any]:
-        return {"version": STATE_VERSION, "allowed_roots": [], "ui": dict(DEFAULT_UI_SETTINGS)}
+        return {
+            "version": STATE_VERSION,
+            "allowed_roots": [],
+            "ui": dict(DEFAULT_UI_SETTINGS),
+            "llm": dict(DEFAULT_LLM_SETTINGS),
+        }
 
     def _read(self) -> dict[str, Any]:
         """Current state from disk (re-read every time: no stale cache)."""
@@ -163,6 +173,8 @@ class RootsManager:
         state["allowed_roots"] = roots[:MAX_USER_ROOTS]
         ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
         state["ui"] = _clean_ui_settings(ui)
+        llm = data.get("llm") if isinstance(data.get("llm"), dict) else {}
+        state["llm"] = clean_llm_settings(llm)
         return state
 
     def _write(self, state: dict[str, Any]) -> None:
@@ -274,6 +286,18 @@ class RootsManager:
             self._save(state)
             return dict(state["ui"])
 
+    # ------------------------------------------------------------------ llm
+    def llm_settings(self) -> dict[str, Any]:
+        """Raw LLM section, API key included: never send this to a client as is."""
+        return dict(self._read()["llm"])
+
+    def update_llm_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            state = self._read()
+            state["llm"] = clean_llm_settings({**state["llm"], **updates, "updated_at": _now()})
+            self._save(state)
+            return dict(state["llm"])
+
     # ----------------------------------------------------------- suggestions
     def suggestions(self) -> list[dict[str, Any]]:
         roots = self.effective_roots()
@@ -297,6 +321,18 @@ def _clean_ui_settings(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(last, str) and last.strip() and "\x00" not in last and len(last) <= 4096:
         clean["last_browse_path"] = last
     clean["show_hidden"] = raw.get("show_hidden") is True
+    return clean
+
+
+def clean_llm_settings(raw: dict[str, Any]) -> dict[str, Any]:
+    clean = dict(DEFAULT_LLM_SETTINGS)
+    if isinstance(raw.get("enabled"), bool):
+        clean["enabled"] = raw["enabled"]
+    key = raw.get("api_key")
+    if isinstance(key, str) and API_KEY_PATTERN.match(key):
+        clean["api_key"] = key
+    if isinstance(raw.get("updated_at"), str):
+        clean["updated_at"] = raw["updated_at"]
     return clean
 
 

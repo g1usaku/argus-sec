@@ -17,6 +17,7 @@ import {
   removeRoot,
   runScan,
   saveSettings,
+  updateLlm,
   validatePath,
 } from "../../src/argus/web/static/js/api.js";
 import {
@@ -27,6 +28,7 @@ import {
   pluralFolders,
   shouldAutoRefresh,
 } from "../../src/argus/web/static/js/folders.js";
+import { llmView } from "../../src/argus/web/static/js/llm.js";
 import { isSafeAttribute } from "../../src/argus/web/static/js/dom.js";
 import { reportBaseName, reportJsonText } from "../../src/argus/web/static/js/export.js";
 import {
@@ -62,7 +64,7 @@ test("validatePath mirrors the server's rules", () => {
 test("describeError covers every documented status and connection loss", () => {
   assert.match(describeError(NETWORK_ERROR), /Нет связи/);
   assert.match(describeError(403, "path is outside the directories this server may scan"), /ARGUS_API_ALLOWED_ROOTS/);
-  assert.match(describeError(403, "LLM mode is disabled on this server"), /ARGUS_API_ENABLE_LLM/);
+  assert.match(describeError(403, "LLM mode is disabled on this server"), /Использовать LLM-агентов/);
   assert.match(describeError(404, "path does not exist"), /не найдена/);
   assert.match(describeError(422, [{ loc: ["body", "path"], msg: "String should have at least 1 character" }]), /at least 1/);
   assert.match(describeError(429, "another scan is running"), /другое сканирование/);
@@ -246,4 +248,41 @@ test("folder helpers: dates, plurals, refresh throttling", () => {
   assert.equal(shouldAutoRefresh(1000, 1500, false), false);
   assert.equal(shouldAutoRefresh(1000, 2500, false), true);
   assert.equal(shouldAutoRefresh(1000, 9000, true), false);
+});
+
+test("updateLlm sends PATCH with the panel header", async () => {
+  const f = fakeFetch(200, { enabled: true });
+  await updateLlm({ enabled: true }, f.impl);
+  assert.equal(f.calls[0].url, "/api/v1/llm");
+  assert.equal(f.calls[0].init.method, "PATCH");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { enabled: true });
+  assert.match(describeError(422, [{ loc: ["body", "api_key"], msg: "Value error, api_key must be 20-512" }]), /Ключ API/);
+});
+
+test("llmView: checkbox, header, hint and key block follow the server state", () => {
+  const off = llmView({ enabled: false, has_api_key: false, key_source: null, provider_installed: true });
+  assert.equal(off.checked, false);
+  assert.equal(off.disabled, false);
+  assert.equal(off.header, "LLM: выключен");
+  assert.equal(off.showKeyInput, true);
+  assert.match(off.hint, /перезапуск сервера не нужен/);
+
+  const onNoKey = llmView({ enabled: true, has_api_key: false });
+  assert.equal(onNoKey.header, "LLM: включен");
+  assert.equal(onNoKey.warning, true);
+  assert.match(onNoKey.hint, /ключ API не найден/);
+
+  const saved = llmView({ enabled: true, has_api_key: true, key_source: "state", key_hint: "…WXYZ", provider_installed: false });
+  assert.equal(saved.showKeyInput, false);
+  assert.equal(saved.showClear, true);
+  assert.match(saved.keyText, /…WXYZ/);
+  assert.match(saved.hint, /pip install/);
+
+  const env = llmView({ enabled: false, has_api_key: true, key_source: "env", key_hint: "…abcd" });
+  assert.equal(env.showClear, false);
+  assert.match(env.keyText, /окружения/);
+
+  assert.equal(llmView(null).disabled, true);
+  assert.equal(llmView({ enabled: true, has_api_key: true }, { busy: true }).disabled, true);
 });

@@ -5,6 +5,7 @@ import { byId, setText } from "./dom.js";
 import { reportBaseName, reportJsonText, downloadText } from "./export.js";
 import { initFolderAccess, setExplorerBusy } from "./explorer.js";
 import { currentFilters, renderFindings, setupFilters } from "./findings.js";
+import { initLlm, loadLlm, setLlmBusy } from "./llm.js";
 import { normalizeFinding } from "./model.js";
 import { renderSummary } from "./summary.js";
 
@@ -23,14 +24,9 @@ function setStatus(kind, text) {
   byId("status-retry").hidden = kind !== "offline";
 }
 
+// The LLM switch (llm.js) reports the live server state here.
 function setLlmAvailability(available) {
   state.llmAvailable = available;
-  const toggle = byId("scan-llm");
-  toggle.disabled = !available;
-  if (!available) toggle.checked = false;
-  byId("llm-hint").hidden = available;
-  byId("llm-warning").hidden = !(available && toggle.checked);
-  setText(byId("status-llm"), available ? "LLM: доступен" : "LLM: выключен");
 }
 
 async function loadStatus() {
@@ -39,11 +35,10 @@ async function loadStatus() {
     const health = await fetchHealth();
     setStatus(health.status === "ok" ? "online" : "offline", health.status === "ok" ? "Сервер доступен" : "Сервер отвечает с ошибкой");
     setText(byId("status-version"), typeof health.version === "string" ? `версия ${health.version}` : "");
-    setLlmAvailability(health.llm_available === true);
+    await loadLlm();
   } catch (error) {
     setStatus("offline", error instanceof ApiError ? error.message : "Сервер недоступен");
     setText(byId("status-version"), "");
-    setLlmAvailability(false);
     return;
   }
   try {
@@ -75,7 +70,7 @@ function setBusy(busy) {
   setText(button, busy ? "Сканирование…" : "Запустить скан");
   byId("scan-form").setAttribute("aria-busy", busy ? "true" : "false");
   byId("scan-path").disabled = busy;
-  byId("scan-llm").disabled = busy || !state.llmAvailable;
+  setLlmBusy(busy);
 }
 
 function showResults(body) {
@@ -127,7 +122,7 @@ function onDownload(kind) {
 
 function init() {
   byId("scan-form").addEventListener("submit", onSubmit);
-  byId("scan-llm").addEventListener("change", () => setLlmAvailability(state.llmAvailable));
+  initLlm({ onChange: setLlmAvailability });
   byId("status-retry").addEventListener("click", loadStatus);
   byId("download-json").addEventListener("click", () => onDownload("json"));
   byId("download-md").addEventListener("click", () => onDownload("md"));

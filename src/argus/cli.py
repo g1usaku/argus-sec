@@ -139,8 +139,11 @@ def _print_summary(report: ScanReport, written: list[Path], out: TextIO) -> None
         print(f"  report: {path}", file=out)
 
 
-def build_llm_client(limits: ScanLimits) -> LLMClient:
-    """Default production client: Claude provider + ARGUS safety envelope."""
+def build_llm_client(limits: ScanLimits, api_key: str | None = None) -> LLMClient:
+    """Default production client: Claude provider + ARGUS safety envelope.
+
+    ``api_key`` is only passed by ``argus-api`` when the user saved a key in the
+    web panel; otherwise the SDK reads credentials from the environment."""
     from argus.agents.anthropic_provider import AnthropicProvider
 
     try:
@@ -148,7 +151,7 @@ def build_llm_client(limits: ScanLimits) -> LLMClient:
     except ValueError as exc:
         raise LLMConfigError("ARGUS_LLM_TIMEOUT must be a number of seconds") from exc
     return LLMClient(
-        AnthropicProvider.from_env(),
+        AnthropicProvider.from_env(api_key),
         max_concurrency=limits.max_concurrent_llm_requests,
         timeout_s=timeout,
     )

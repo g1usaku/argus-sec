@@ -36,7 +36,7 @@ MEDIA_TYPES: dict[str, str] = {
 class PanelSettings:
     # A fixed list, or a callable returning the current one (re-evaluated per request).
     allowed_roots: Sequence[Path] | Callable[[], Sequence[Path]]
-    llm_enabled: bool
+    llm_enabled: bool | Callable[[], bool]
     max_path_chars: int
 
 
@@ -79,7 +79,7 @@ def panel_config(settings: PanelSettings) -> dict[str, Any]:
     roots = settings.allowed_roots() if callable(settings.allowed_roots) else settings.allowed_roots
     return {
         "allowed_roots": [str(root.expanduser().resolve()) for root in roots],
-        "llm_available": settings.llm_enabled,
+        "llm_available": settings.llm_enabled() if callable(settings.llm_enabled) else settings.llm_enabled,
         "max_path_chars": settings.max_path_chars,
     }
 

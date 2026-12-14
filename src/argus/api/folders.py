@@ -8,32 +8,28 @@
 ``GET    /api/v1/settings``           the user's panel preferences
 ``PUT    /api/v1/settings``           update them
 
-All of them are panel features: they answer only when the panel is enabled
-(``ARGUS_API_ENABLE_UI=1``) and only to loopback clients. Requests that change
-state additionally need the ``X-Argus-Client: panel`` header and, if the
-browser sends an ``Origin``, a trusted one: a custom header cannot be sent
-cross-origin without a CORS preflight, which this server never grants, so a
-web page open in the same browser cannot add folders behind the user's back.
+All of them are panel features guarded by :mod:`argus.api.guards`: panel
+enabled, loopback client, and for changes the ``X-Argus-Client`` header plus a
+same-origin request, so a web page open in the same browser cannot add
+folders behind the user's back.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from argus.api.browse import describe_root, list_directory
+from argus.api.guards import make_guards
 from argus.api.paths import MAX_PATH_CHARS, ApiError, resolve_target
 from argus.api.roots_manager import RootsManager
-from argus.web.security import ANY_HOST, PANEL_HEADERS, is_loopback_request, normalize_host
+from argus.web.security import PANEL_HEADERS
 
 API_PREFIX = "/api/v1"
-CLIENT_HEADER = "x-argus-client"
-CLIENT_HEADER_VALUE = "panel"
 
 
 class RootRequest(BaseModel):
@@ -63,23 +59,8 @@ def _ok(body: dict[str, Any], status_code: int = 200) -> JSONResponse:
 def mount_folder_api(
     app: FastAPI, manager: RootsManager, *, ui_enabled: bool, trusted_hosts: Iterable[str]
 ) -> None:
-    trusted = frozenset(normalize_host(h) for h in trusted_hosts if h.strip())
-
-    def guard_read(request: Request) -> None:
-        if not ui_enabled:
-            raise ApiError(403, "folder access from the web panel is disabled (ARGUS_API_ENABLE_UI=0)")
-        if not is_loopback_request(request):
-            raise ApiError(403, "the web panel is only available from this computer")
-
-    def guard_write(request: Request) -> None:
-        guard_read(request)
-        if request.headers.get(CLIENT_HEADER, "").strip().lower() != CLIENT_HEADER_VALUE:
-            raise ApiError(403, "missing X-Argus-Client header")
-        origin = request.headers.get("origin")
-        if origin is not None and ANY_HOST not in trusted:
-            host = urlsplit(origin).netloc if "://" in origin else ""
-            if normalize_host(host) not in trusted:
-                raise ApiError(403, "cross-origin requests are not allowed")
+    guards = make_guards(ui_enabled=ui_enabled, trusted_hosts=trusted_hosts)
+    guard_read, guard_write = guards.read, guards.write
 
     def roots_body() -> dict[str, Any]:
         entries = manager.list_roots()

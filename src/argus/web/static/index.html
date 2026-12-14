@@ -94,7 +94,20 @@
             <input type="checkbox" id="scan-llm" disabled>
             <span>Использовать LLM-агентов (Logic Auditor и Verifier)</span>
           </label>
-          <p class="hint" id="llm-hint">LLM-режим выключен на сервере (нужен ARGUS_API_ENABLE_LLM=1).</p>
+          <p class="hint" id="llm-hint">Проверяю LLM-режим…</p>
+          <div class="llm-key" id="llm-key-block" hidden>
+            <label class="field-label" for="llm-key">Ключ API Anthropic</label>
+            <div class="inline-field">
+              <input id="llm-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+              <button type="button" id="llm-key-save">Сохранить ключ</button>
+            </div>
+            <p class="hint">Ключ хранится только в вашем профиле (~/.argus/state.json), не попадает в репозиторий и не показывается целиком.</p>
+          </div>
+          <div class="llm-key-status">
+            <span class="hint" id="llm-key-status"></span>
+            <button type="button" class="link-button" id="llm-key-clear" hidden>Очистить ключ</button>
+          </div>
+          <p class="scan-message" id="llm-message" role="status" aria-live="polite"></p>
           <p class="warning" id="llm-warning" hidden>
             Внимание: LLM-режим отправляет замаскированные фрагменты кода провайдеру и расходует токены.
           </p>

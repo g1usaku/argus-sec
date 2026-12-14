@@ -330,8 +330,10 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def live_server(tmp_path: Path) -> Iterator[str]:
+def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     uvicorn = pytest.importorskip("uvicorn")
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ARGUS_API_ENABLE_LLM"):
+        monkeypatch.delenv(name, raising=False)
     port = _free_port()
     app = create_app(ApiSettings(allowed_roots=[tmp_path / "allowed"]))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -374,7 +376,14 @@ def test_panel_in_browser(
     out = json.loads(proc.stdout)
 
     assert out["statusText"] == "Сервер доступен" and out["version"].startswith("версия")
-    assert out["llmDisabled"] is True
+    # LLM is off by default but switchable from the panel (no restart, no env var).
+    assert out["llmDisabled"] is False and out["llmChecked"] is False
+    assert out["llmHeaderBefore"] == "LLM: выключен" and out["llmKeyBlockVisible"] is True
+    assert out["llmWarningVisible"] is True and "ключ API не найден" in out["llmHintOn"]
+    assert "сохранён" in out["llmKeyStatus"] and "wxyz" in out["llmKeyStatus"]
+    assert out["llmKeyBlockAfterSave"] is False and out["llmPageHasKey"] is False
+    assert out["scanMessageAfterEnter"] == out["emptyMessage"]  # Enter in the key field did not scan
+    assert out["llmCheckedAfterReload"] is True and out["llmHeaderAfter"] == "LLM: выключен"
     assert out["roots"] == [str(allowed.resolve())]
     # XSS: payloads are shown as text, never executed or parsed.
     assert out["xssCards"] == 2 and out["totalCard"] == "2"

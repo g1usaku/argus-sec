@@ -14,8 +14,9 @@ Security model (the API scans the *server's* filesystem, so it is local-first):
   restart. Symlinks are resolved before the check, so ``allowed/link -> /etc``
   is refused;
 * request limits can only *tighten* the server's limits, never loosen them;
-* LLM mode must be enabled on the server (``ARGUS_API_ENABLE_LLM=1``) *and*
-  requested per scan, so an HTTP call never spends tokens by accident;
+* LLM mode must be enabled (``ARGUS_API_ENABLE_LLM=1``, or the checkbox in
+  the local web panel, see :mod:`argus.api.llm`) *and* requested per scan, so
+  an HTTP call never spends tokens by accident;
 * one scan at a time by default (``ARGUS_API_MAX_CONCURRENT_SCANS``), others
   get 429 instead of queueing up on a laptop;
 * responses go through the same sanitise-and-verify step as report files;
@@ -49,6 +50,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from argus import __version__
 from argus.api.folders import mount_folder_api
+from argus.api.guards import make_guards
+from argus.api.llm import LlmController, mount_llm_api
 from argus.api.paths import MAX_PATH_CHARS, ApiError, resolve_target
 from argus.api.roots_manager import RootsManager, default_state_dir
 from argus.agents.client import LLMClient, LLMConfigError
@@ -197,10 +200,10 @@ def summarize(stats: dict[str, int], llm_enabled: bool, worst: Severity | None) 
 # --------------------------------------------------------------------------- #
 # App factory
 # --------------------------------------------------------------------------- #
-def _default_llm_factory(limits: ScanLimits) -> LLMClient:
+def _default_llm_factory(limits: ScanLimits, api_key: str | None = None) -> LLMClient:
     from argus.cli import build_llm_client
 
-    return build_llm_client(limits)
+    return build_llm_client(limits, api_key)
 
 
 def create_app(
@@ -209,11 +212,16 @@ def create_app(
     llm_factory: Callable[[ScanLimits], LLMClient] | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.from_env()
-    make_llm = llm_factory or _default_llm_factory
     scan_slots = threading.BoundedSemaphore(max(1, settings.max_concurrent_scans))
     roots = RootsManager(settings.allowed_roots, settings.state_dir)
     if settings.ui_enabled:
         roots.ensure_initialized()  # first start: an empty state in this user's home
+    llm_mode = LlmController(roots, env_enabled=settings.llm_enabled, ui_enabled=settings.ui_enabled)
+
+    def make_llm(limits: ScanLimits) -> LLMClient:
+        if llm_factory is not None:
+            return llm_factory(limits)
+        return _default_llm_factory(limits, llm_mode.api_key())  # key read now, not at startup
 
     # Fail at startup, not on the first request, if the server's config is broken.
     base_limits = load_limits(settings.limits_path)
@@ -242,14 +250,14 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "llm_available": settings.llm_enabled}
+        return {"status": "ok", "version": __version__, "llm_available": llm_mode.enabled()}
 
     @app.post("/scans", response_model=ScanResponse, response_model_exclude_unset=True)
     def create_scan(request: ScanRequest) -> ScanResponse:
         # Sync endpoint: FastAPI runs it in a worker thread, so the blocking
         # file walk does not stall the event loop.
-        if request.llm and not settings.llm_enabled:
-            raise ApiError(403, "LLM mode is disabled on this server (set ARGUS_API_ENABLE_LLM=1)")
+        if request.llm and not llm_mode.enabled():  # live: the panel switch applies immediately
+            raise ApiError(403, "LLM mode is disabled on this server (set ARGUS_API_ENABLE_LLM=1 or enable it in the web panel)")
         # Same live root list as the panel: folders allowed a second ago count.
         target = resolve_target(request.path, roots.effective_roots())
         limits = apply_overrides(base_limits, request.limits)
@@ -284,13 +292,14 @@ def create_app(
             scan_slots.release()
 
     mount_folder_api(app, roots, ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts)
+    mount_llm_api(app, llm_mode, make_guards(ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts))
     app.state.roots_manager = roots
     if settings.ui_enabled:
         mount_panel(
             app,
             PanelSettings(
                 allowed_roots=roots.effective_roots,
-                llm_enabled=settings.llm_enabled,
+                llm_enabled=llm_mode.enabled,
                 max_path_chars=MAX_PATH_CHARS,
             ),
         )

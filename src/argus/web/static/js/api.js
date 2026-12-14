@@ -41,7 +41,7 @@ export function describeError(status, detail = null) {
       if (text.includes("host")) return "Сервер отклонил заголовок Host. Откройте панель через http://127.0.0.1 или http://localhost.";
       return "Сервер отклонил запрос (400).";
     case 403:
-      if (text.includes("LLM")) return "LLM-режим выключен на сервере (нужен ARGUS_API_ENABLE_LLM=1).";
+      if (text.includes("LLM")) return "LLM-режим выключен. Включите его галочкой «Использовать LLM-агентов».";
       if (text.includes("ARGUS_API_ENABLE_UI")) return "Управление доступом к папкам выключено на сервере (ARGUS_API_ENABLE_UI=0).";
       if (text.includes("web panel")) return "Панель доступна только с этого компьютера.";
       if (text.includes("X-Argus-Client") || text.includes("cross-origin")) return "Запрос отклонён: менять доступ к папкам можно только из панели ARGUS.";
@@ -53,6 +53,7 @@ export function describeError(status, detail = null) {
     case 409:
       return "Эта папка задана на сервере (ARGUS_API_ALLOWED_ROOTS), убрать её из панели нельзя.";
     case 422:
+      if (text.includes("api_key")) return "Ключ API выглядит некорректно: 20–512 символов без пробелов.";
       return text
         ? `Некорректный запрос: ${text}.`
         : "Некорректный запрос: проверьте путь к папке.";
@@ -175,4 +176,14 @@ export function fetchSettings(fetchImpl) {
 
 export function saveSettings(updates, fetchImpl) {
   return sendJson("PUT", "/api/v1/settings", updates, fetchImpl);
+}
+
+/** LLM mode status: enabled, source, has_api_key, key_hint (never the key). */
+export function fetchLlmStatus(fetchImpl) {
+  return requestJson("/api/v1/llm", { method: "GET" }, fetchImpl);
+}
+
+/** `{enabled: bool|null}` and/or `{api_key: string|null}`; applied without a restart. */
+export function updateLlm(update, fetchImpl) {
+  return sendJson("PATCH", "/api/v1/llm", update, fetchImpl);
 }
