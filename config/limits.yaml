@@ -7,6 +7,7 @@ max_depth: 20                   # directory nesting below the scan root
 max_files: 2000                 # files collected per scan
 max_concurrent_llm_requests: 2  # parallel LLM calls (Stage 5+)
 max_chunk_chars: 4000           # characters per code chunk (Stage 4+)
+max_llm_chunks: 200             # code chunks sent to the LLM per scan (token budget)
 
 ignored_dirs:
   - .git

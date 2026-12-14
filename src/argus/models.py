@@ -54,6 +54,7 @@ class ScanLimits(BaseModel):
     max_files: int = Field(default=2000, gt=0, le=100_000)
     max_concurrent_llm_requests: int = Field(default=2, gt=0, le=8)
     max_chunk_chars: int = Field(default=4000, ge=200, le=32_000)
+    max_llm_chunks: int = Field(default=200, ge=1, le=10_000)
     ignored_dirs: frozenset[str] = Field(default=frozenset(DEFAULT_IGNORED_DIRS))
     ignored_extensions: frozenset[str] = Field(
         default=frozenset(DEFAULT_IGNORED_EXTENSIONS)
