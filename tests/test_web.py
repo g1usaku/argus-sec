@@ -394,3 +394,44 @@ def test_panel_in_browser(
     assert "ARGUS_API_ALLOWED_ROOTS" in out["forbiddenMessage"] and out["buttonEnabledAfterError"] is True
     assert "Укажите путь" in out["emptyMessage"]
     assert out["consoleErrorsBeforeForbidden"] == []
+
+
+@pytest.mark.browser
+def test_folder_explorer_in_browser(
+    tmp_path: Path, live_server: str, isolated_user_state: Path, request: pytest.FixtureRequest
+) -> None:
+    """Grant access from the UI, browse, see folders created while the server runs, scan."""
+    if not _has_playwright():
+        pytest.skip("Node.js Playwright is not available")
+    (tmp_path / "allowed").mkdir(exist_ok=True)
+    workspace = tmp_path / "workspace"
+    project = workspace / "projects" / "my-app"
+    project.mkdir(parents=True)
+    (project / ".env").write_text("DEBUG=true\n", encoding="utf-8")
+    (workspace / "projects" / "old-tool").mkdir()
+
+    args = [NODE, str(JS_TESTS / "explorer_e2e.cjs"), live_server, str(workspace.resolve())]
+    screenshot = request.config.getoption("--panel-screenshot", default=None)
+    if screenshot:
+        args.append(str(Path(screenshot).with_name("explorer-" + Path(screenshot).name)))
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+
+    assert out["bannerTitle"] == "Разрешить доступ к папкам компьютера"
+    assert "Домашняя папка" in out["suggestionLabels"]
+    assert out["stateFile"] == str(isolated_user_state / "state.json")
+    assert "Доступ разрешён" in out["accessMessage"] and out["bannerHiddenAfterGrant"] is True
+    assert out["rootSources"] == ["сервер", "вы"]
+    assert out["workspaceRows"] == ["projects"]
+    assert out["crumbs"] == ["Все папки", "workspace", "projects"]
+    assert out["projectRowsBefore"] == ["my-app", "old-tool"]
+    assert out["rowsAfterFocus"] == ["my-app", "new-project", "old-tool"]
+    assert out["rowsAfterRefresh"] == ["my-app", "new-project", "old-tool", "unzipped"]
+    assert out["rowsFiltered"] == ["new-project"]
+    assert out["scanPath"] == str(project.resolve()) and "Готово" in out["scanMessage"]
+    assert out["rootLevelRows"] == ["allowed", "workspace"]
+    assert out["bannerHiddenAfterReload"] is True
+    assert out["consoleErrors"] == []
+    state = json.loads((isolated_user_state / "state.json").read_text(encoding="utf-8"))
+    assert [r["path"] for r in state["allowed_roots"]] == [str(workspace.resolve())]

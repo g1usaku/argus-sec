@@ -1,7 +1,12 @@
-// HTTP client for argus-api: GET /health, GET /ui/config, POST /scans.
+// HTTP client for argus-api: GET /health, GET /ui/config, POST /scans and the
+// folder access endpoints under /api/v1 (roots, suggestions, browse, settings).
 // Turns every failure into an ApiError with a user-facing Russian message.
 
 export const NETWORK_ERROR = 0;
+
+// Sent with every request that changes state; the server refuses changes
+// without it, and a foreign web page cannot add it without a CORS preflight.
+export const CLIENT_HEADERS = Object.freeze({ "X-Argus-Client": "panel" });
 
 export class ApiError extends Error {
   constructor(status, message, detail = null) {
@@ -27,6 +32,9 @@ export function describeError(status, detail = null) {
     case NETWORK_ERROR:
       return "Нет связи с сервером ARGUS. Проверьте, что argus-api запущен, и повторите.";
     case 400:
+      if (text.includes("must be absolute")) return "Укажите полный путь, например C:\\Users\\Имя\\Projects или /home/имя/code.";
+      if (text.includes("too many allowed")) return "Слишком много разрешённых папок. Удалите ненужные и повторите.";
+      if (text.includes("cannot be read")) return "Папку не удалось прочитать.";
       if (text.includes("may not exceed")) return "Лимит в запросе превышает серверный лимит.";
       if (text.includes("not a directory")) return "Указанный путь не является папкой.";
       if (text.includes("cannot be resolved")) return "Путь не удаётся разрешить (нет прав доступа или цикл ссылок).";
@@ -34,10 +42,16 @@ export function describeError(status, detail = null) {
       return "Сервер отклонил запрос (400).";
     case 403:
       if (text.includes("LLM")) return "LLM-режим выключен на сервере (нужен ARGUS_API_ENABLE_LLM=1).";
+      if (text.includes("ARGUS_API_ENABLE_UI")) return "Управление доступом к папкам выключено на сервере (ARGUS_API_ENABLE_UI=0).";
       if (text.includes("web panel")) return "Панель доступна только с этого компьютера.";
-      return "Доступ запрещён: папка вне разрешённых каталогов (ARGUS_API_ALLOWED_ROOTS).";
+      if (text.includes("X-Argus-Client") || text.includes("cross-origin")) return "Запрос отклонён: менять доступ к папкам можно только из панели ARGUS.";
+      if (text.includes("no permission")) return "Нет прав на чтение этой папки.";
+      return "Доступ запрещён: папка вне разрешённых каталогов. Разрешите доступ к ней в блоке «Папки для проверки» (или через ARGUS_API_ALLOWED_ROOTS).";
     case 404:
+      if (text.includes("allowed list")) return "Этой папки уже нет в списке разрешённых.";
       return "Папка не найдена. Проверьте путь.";
+    case 409:
+      return "Эта папка задана на сервере (ARGUS_API_ALLOWED_ROOTS), убрать её из панели нельзя.";
     case 422:
       return text
         ? `Некорректный запрос: ${text}.`
@@ -47,6 +61,7 @@ export function describeError(status, detail = null) {
     case 503:
       return "LLM-провайдер не настроен на сервере. Выключите LLM или настройте учётные данные.";
     case 500:
+      if (text.includes("state file")) return "Не удалось сохранить настройки в ~/.argus/state.json. Проверьте права на домашнюю папку.";
       return "Внутренняя ошибка сервера. Подробности в логе argus-api.";
     default:
       return `Неожиданный ответ сервера (${status}).`;
@@ -114,4 +129,50 @@ export function runScan(request, fetchImpl) {
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) },
     fetchImpl,
   );
+}
+
+function sendJson(method, url, body, fetchImpl) {
+  return requestJson(
+    url,
+    { method, headers: { "Content-Type": "application/json", ...CLIENT_HEADERS }, body: JSON.stringify(body) },
+    fetchImpl,
+  );
+}
+
+export function fetchRoots(fetchImpl) {
+  return requestJson("/api/v1/roots", { method: "GET" }, fetchImpl);
+}
+
+export function addRoot(path, fetchImpl) {
+  return sendJson("POST", "/api/v1/roots", { path: String(path).trim() }, fetchImpl);
+}
+
+export function removeRoot(path, fetchImpl) {
+  const url = `/api/v1/roots?${new URLSearchParams({ path: String(path) })}`;
+  return requestJson(url, { method: "DELETE", headers: { ...CLIENT_HEADERS } }, fetchImpl);
+}
+
+export function fetchSuggestions(fetchImpl) {
+  return requestJson("/api/v1/roots/suggestions", { method: "GET" }, fetchImpl);
+}
+
+/** Live listing: with no path the server returns the allowed roots. */
+export function browseUrl(path = null, showHidden = null) {
+  const params = new URLSearchParams();
+  if (path) params.set("path", String(path));
+  if (showHidden !== null && showHidden !== undefined) params.set("show_hidden", showHidden ? "true" : "false");
+  const query = params.toString();
+  return query ? `/api/v1/browse?${query}` : "/api/v1/browse";
+}
+
+export function browseFolder(path, showHidden, fetchImpl) {
+  return requestJson(browseUrl(path, showHidden), { method: "GET" }, fetchImpl);
+}
+
+export function fetchSettings(fetchImpl) {
+  return requestJson("/api/v1/settings", { method: "GET" }, fetchImpl);
+}
+
+export function saveSettings(updates, fetchImpl) {
+  return sendJson("PUT", "/api/v1/settings", updates, fetchImpl);
 }

@@ -6,9 +6,13 @@
 
 Security model (the API scans the *server's* filesystem, so it is local-first):
 * binds to 127.0.0.1 by default;
-* only directories under ``ARGUS_API_ALLOWED_ROOTS`` (os.pathsep-separated,
-  default: the working directory) can be scanned; symlinks are resolved
-  before the check, so ``allowed/link -> /etc`` is refused;
+* only directories under the allowed roots can be scanned: the server's
+  ``ARGUS_API_ALLOWED_ROOTS`` (os.pathsep-separated, default: the working
+  directory) plus folders the user allowed in the web panel, kept per OS user
+  in ``~/.argus/state.json`` (see :mod:`argus.api.roots_manager`). The list is
+  re-read on every request, so a newly allowed folder works without a
+  restart. Symlinks are resolved before the check, so ``allowed/link -> /etc``
+  is refused;
 * request limits can only *tighten* the server's limits, never loosen them;
 * LLM mode must be enabled on the server (``ARGUS_API_ENABLE_LLM=1``) *and*
   requested per scan, so an HTTP call never spends tokens by accident;
@@ -22,7 +26,9 @@ Security model (the API scans the *server's* filesystem, so it is local-first):
   from web pages open in the same browser;
 * the web panel (``/ui/``, see :mod:`argus.web`) is a static client of this
   API: it answers loopback clients only and can be switched off with
-  ``ARGUS_API_ENABLE_UI=0``.
+  ``ARGUS_API_ENABLE_UI=0``. Its folder endpoints (``/api/v1/roots``,
+  ``/api/v1/browse``, see :mod:`argus.api.folders`) follow the same rules, and
+  changing the allowed folders also needs a same-origin request.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -42,6 +48,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from argus import __version__
+from argus.api.folders import mount_folder_api
+from argus.api.paths import MAX_PATH_CHARS, ApiError, resolve_target
+from argus.api.roots_manager import RootsManager, default_state_dir
 from argus.agents.client import LLMClient, LLMConfigError
 from argus.collector import LimitsConfigError, load_limits
 from argus.deterministic.rules import RulesConfig, RulesConfigError, load_rules
@@ -52,7 +61,15 @@ from argus.web import DEFAULT_TRUSTED_HOSTS, PanelSettings, install_host_guard, 
 
 logger = logging.getLogger("argus.api")
 
-MAX_PATH_CHARS = 4096
+__all__ = [
+    "MAX_PATH_CHARS",
+    "ApiError",
+    "ApiSettings",
+    "RootsManager",
+    "create_app",
+    "main",
+    "resolve_target",
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -107,12 +124,6 @@ class ScanResponse(BaseModel):
 # --------------------------------------------------------------------------- #
 # Settings
 # --------------------------------------------------------------------------- #
-class ApiError(Exception):
-    def __init__(self, status_code: int, detail: str) -> None:
-        self.status_code = status_code
-        self.detail = detail
-
-
 @dataclass
 class ApiSettings:
     allowed_roots: list[Path] = field(default_factory=lambda: [Path.cwd()])
@@ -122,6 +133,8 @@ class ApiSettings:
     max_concurrent_scans: int = 1
     ui_enabled: bool = True
     trusted_hosts: tuple[str, ...] = DEFAULT_TRUSTED_HOSTS
+    # Per-user state (allowed folders, panel preferences); None -> ARGUS_STATE_DIR or ~/.argus
+    state_dir: Path | None = None
 
     @classmethod
     def from_env(cls) -> ApiSettings:
@@ -134,6 +147,7 @@ class ApiSettings:
             max_concurrent_scans=int(os.environ.get("ARGUS_API_MAX_CONCURRENT_SCANS", "1")),
             ui_enabled=os.environ.get("ARGUS_API_ENABLE_UI", "1") == "1",
             trusted_hosts=_trusted_hosts_from_env(),
+            state_dir=_env_path("ARGUS_STATE_DIR"),
         )
 
 
@@ -155,22 +169,6 @@ def _trusted_hosts_from_env() -> tuple[str, ...]:
 def _env_path(name: str) -> Path | None:
     value = os.environ.get(name)
     return Path(value) if value else None
-
-
-def resolve_target(raw: str, allowed_roots: Sequence[Path]) -> Path:
-    """Resolve ``raw`` and make sure it is an existing directory inside an allowed root."""
-    try:
-        target = Path(raw).expanduser().resolve(strict=True)
-    except (FileNotFoundError, NotADirectoryError):
-        raise ApiError(404, "path does not exist") from None
-    except (OSError, RuntimeError):  # permission problems, symlink loops
-        raise ApiError(400, "path cannot be resolved") from None
-    roots = [root.expanduser().resolve() for root in allowed_roots]
-    if not any(target == root or target.is_relative_to(root) for root in roots):
-        raise ApiError(403, "path is outside the directories this server may scan")
-    if not target.is_dir():
-        raise ApiError(400, "path is not a directory")
-    return target
 
 
 def apply_overrides(base: ScanLimits, overrides: LimitOverrides | None) -> ScanLimits:
@@ -213,6 +211,9 @@ def create_app(
     settings = settings or ApiSettings.from_env()
     make_llm = llm_factory or _default_llm_factory
     scan_slots = threading.BoundedSemaphore(max(1, settings.max_concurrent_scans))
+    roots = RootsManager(settings.allowed_roots, settings.state_dir)
+    if settings.ui_enabled:
+        roots.ensure_initialized()  # first start: an empty state in this user's home
 
     # Fail at startup, not on the first request, if the server's config is broken.
     base_limits = load_limits(settings.limits_path)
@@ -249,7 +250,8 @@ def create_app(
         # file walk does not stall the event loop.
         if request.llm and not settings.llm_enabled:
             raise ApiError(403, "LLM mode is disabled on this server (set ARGUS_API_ENABLE_LLM=1)")
-        target = resolve_target(request.path, settings.allowed_roots)
+        # Same live root list as the panel: folders allowed a second ago count.
+        target = resolve_target(request.path, roots.effective_roots())
         limits = apply_overrides(base_limits, request.limits)
 
         if not scan_slots.acquire(blocking=False):
@@ -281,11 +283,13 @@ def create_app(
         finally:
             scan_slots.release()
 
+    mount_folder_api(app, roots, ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts)
+    app.state.roots_manager = roots
     if settings.ui_enabled:
         mount_panel(
             app,
             PanelSettings(
-                allowed_roots=tuple(settings.allowed_roots),
+                allowed_roots=roots.effective_roots,
                 llm_enabled=settings.llm_enabled,
                 max_path_chars=MAX_PATH_CHARS,
             ),
@@ -306,4 +310,5 @@ def main() -> None:  # pragma: no cover - thin launcher
         shown = "127.0.0.1" if host in _WILDCARD_BINDS else host
         shown = f"[{shown}]" if ":" in shown else shown
         print(f"argus-api: web panel at http://{shown}:{port}/ui/ (local access only)")
+        print(f"argus-api: folders you allow in the panel are saved to {default_state_dir() / 'state.json'}")
     uvicorn.run(app, host=host, port=port)

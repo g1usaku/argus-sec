@@ -6,13 +6,27 @@ import { test } from "node:test";
 
 import {
   ApiError,
+  CLIENT_HEADERS,
   NETWORK_ERROR,
+  addRoot,
+  browseFolder,
+  browseUrl,
   buildScanRequest,
   describeError,
   requestJson,
+  removeRoot,
   runScan,
+  saveSettings,
   validatePath,
 } from "../../src/argus/web/static/js/api.js";
+import {
+  filterEntries,
+  formatModified,
+  normalizeListing,
+  normalizeRoots,
+  pluralFolders,
+  shouldAutoRefresh,
+} from "../../src/argus/web/static/js/folders.js";
 import { isSafeAttribute } from "../../src/argus/web/static/js/dom.js";
 import { reportBaseName, reportJsonText } from "../../src/argus/web/static/js/export.js";
 import {
@@ -153,4 +167,83 @@ test("only inert attributes may be set from data", () => {
     assert.equal(isSafeAttribute(name), false, name);
   }
   assert.equal(isSafeAttribute("data-severity"), true);
+});
+
+test("folder access calls send the panel header on every change", async () => {
+  let f = fakeFetch(201, { roots: [] });
+  await addRoot("  /home/me/code ", f.impl);
+  assert.equal(f.calls[0].url, "/api/v1/roots");
+  assert.equal(f.calls[0].init.method, "POST");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], CLIENT_HEADERS["X-Argus-Client"]);
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { path: "/home/me/code" });
+
+  f = fakeFetch(200, { roots: [] });
+  await removeRoot("C:\\Users\\me & co", f.impl);
+  assert.equal(f.calls[0].init.method, "DELETE");
+  assert.equal(f.calls[0].url, "/api/v1/roots?path=C%3A%5CUsers%5Cme+%26+co");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+
+  f = fakeFetch(200, { settings: {} });
+  await saveSettings({ show_hidden: true }, f.impl);
+  assert.equal(f.calls[0].init.method, "PUT");
+  assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
+});
+
+test("browse URLs encode the path and never cache", async () => {
+  assert.equal(browseUrl(), "/api/v1/browse");
+  assert.equal(browseUrl("/a b/#x"), "/api/v1/browse?path=%2Fa+b%2F%23x");
+  assert.equal(browseUrl("/a", true), "/api/v1/browse?path=%2Fa&show_hidden=true");
+  const f = fakeFetch(200, { entries: [] });
+  await browseFolder("/a", false, f.impl);
+  assert.equal(f.calls[0].init.cache, "no-store");
+  assert.equal(f.calls[0].init.method, "GET");
+});
+
+test("describeError explains folder access failures", () => {
+  assert.match(describeError(403, "missing X-Argus-Client header"), /только из панели/);
+  assert.match(describeError(403, "folder access from the web panel is disabled (ARGUS_API_ENABLE_UI=0)"), /ARGUS_API_ENABLE_UI/);
+  assert.match(describeError(409, "configured on the server"), /задана на сервере/);
+  assert.match(describeError(400, "path must be absolute"), /полный путь/);
+  assert.match(describeError(500, "cannot save settings to the user state file"), /state\.json/);
+  assert.match(describeError(403, "path is outside the directories this server may scan"), /Папки для проверки/);
+});
+
+test("filterEntries matches folder names case-insensitively", () => {
+  const entries = [{ name: "My-App", path: "/p/My-App" }, { name: "Проекты", path: "/p/Проекты" }, { name: 5, path: "/x" }, null];
+  assert.deepEqual(filterEntries(entries, "").map((e) => e.name), ["My-App", "Проекты"]);
+  assert.deepEqual(filterEntries(entries, " app ").map((e) => e.name), ["My-App"]);
+  assert.deepEqual(filterEntries(entries, "проЕК").map((e) => e.name), ["Проекты"]);
+  assert.deepEqual(filterEntries(undefined, "x"), []);
+});
+
+test("normalizeRoots and normalizeListing ignore malformed data", () => {
+  const roots = normalizeRoots({
+    roots: [{ path: "/a", source: "user", available: true, removable: true }, { path: 1 }, { path: "/b", source: "evil" }],
+    needs_setup: false, state_file: "/home/me/.argus/state.json",
+  });
+  assert.deepEqual(roots.roots.map((r) => [r.path, r.source, r.available, r.removable]),
+    [["/a", "user", true, true], ["/b", "server", false, false]]);
+  assert.equal(roots.stateFile, "/home/me/.argus/state.json");
+  assert.equal(normalizeRoots(null).roots.length, 0);
+
+  const listing = normalizeListing({ current_path: "/a/b", parent_path: "/a", breadcrumbs: [{ name: "a", path: "/a" }, {}],
+    entries: [{ name: "c", path: "/a/b/c" }], truncated: true });
+  assert.equal(listing.current, "/a/b");
+  assert.equal(listing.breadcrumbs.length, 1);
+  assert.equal(listing.truncated, true);
+  assert.equal(normalizeListing({}).current, null);
+});
+
+test("folder helpers: dates, plurals, refresh throttling", () => {
+  assert.equal(formatModified("nonsense"), "");
+  assert.equal(formatModified(null), "");
+  assert.match(formatModified("2026-12-14T19:26:40Z"), /2026/);
+  assert.equal(pluralFolders(1), "1 папка");
+  assert.equal(pluralFolders(3), "3 папки");
+  assert.equal(pluralFolders(11), "11 папок");
+  assert.equal(pluralFolders(25), "25 папок");
+  assert.equal(shouldAutoRefresh(null, 0, false), true);
+  assert.equal(shouldAutoRefresh(1000, 1500, false), false);
+  assert.equal(shouldAutoRefresh(1000, 2500, false), true);
+  assert.equal(shouldAutoRefresh(1000, 9000, true), false);
 });

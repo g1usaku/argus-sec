@@ -1,14 +1,16 @@
 // Entry point: wires the status bar, scan form, summary, findings and export.
 
 import { ApiError, NETWORK_ERROR, buildScanRequest, fetchHealth, fetchPanelConfig, runScan, validatePath } from "./api.js";
-import { byId, clear, el, setText } from "./dom.js";
+import { byId, setText } from "./dom.js";
 import { reportBaseName, reportJsonText, downloadText } from "./export.js";
+import { initFolderAccess, setExplorerBusy } from "./explorer.js";
 import { currentFilters, renderFindings, setupFilters } from "./findings.js";
 import { normalizeFinding } from "./model.js";
 import { renderSummary } from "./summary.js";
 
 const state = {
   llmAvailable: false,
+  busy: false,
   maxPathChars: 4096,
   findings: [],
   report: null,
@@ -46,32 +48,17 @@ async function loadStatus() {
   }
   try {
     const config = await fetchPanelConfig();
-    renderRoots(Array.isArray(config.allowed_roots) ? config.allowed_roots : []);
     if (Number.isInteger(config.max_path_chars)) state.maxPathChars = config.max_path_chars;
   } catch {
-    renderRoots([]);
+    // Defaults are fine; the server validates every path anyway.
   }
 }
 
-function renderRoots(roots) {
-  const list = byId("roots-list");
-  clear(list);
-  const paths = roots.filter((r) => typeof r === "string");
-  for (const root of paths) {
-    const button = el("button", { className: "root", text: root, attrs: { type: "button", title: "Подставить в поле пути" } });
-    button.addEventListener("click", () => {
-      const input = byId("scan-path");
-      input.value = root;
-      input.focus();
-    });
-    list.append(el("li", {}, [button]));
-  }
-  setText(
-    byId("roots-hint-text"),
-    paths.length
-      ? "Разрешённые каталоги (ARGUS_API_ALLOWED_ROOTS), можно выбрать папку внутри любого из них:"
-      : "Можно сканировать только папки внутри разрешённых каталогов (ARGUS_API_ALLOWED_ROOTS).",
-  );
+/** Called by the folder explorer: put the folder into the form and start the scan. */
+function scanFolder(path) {
+  if (state.busy) return;
+  byId("scan-path").value = path;
+  byId("scan-form").requestSubmit();
 }
 
 function setMessage(kind, text) {
@@ -81,6 +68,8 @@ function setMessage(kind, text) {
 }
 
 function setBusy(busy) {
+  state.busy = busy;
+  setExplorerBusy(busy);
   const button = byId("scan-run");
   button.disabled = busy;
   setText(button, busy ? "Сканирование…" : "Запустить скан");
@@ -144,6 +133,7 @@ function init() {
   byId("download-md").addEventListener("click", () => onDownload("md"));
   setupFilters(() => renderFindings(state.findings, currentFilters()));
   loadStatus();
+  initFolderAccess({ onScan: scanFolder });
 }
 
 init();

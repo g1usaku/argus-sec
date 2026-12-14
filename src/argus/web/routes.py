@@ -2,7 +2,7 @@
 
 ``/``                 -> redirect to ``/ui/``
 ``/ui/``              -> index.html
-``/ui/config``        -> allowed roots (path hint) and whether LLM mode is available
+``/ui/config``        -> allowed roots (live list) and whether LLM mode is available
 ``/ui/assets/<file>`` -> CSS/JS from a whitelist built once at startup
 
 Static files are read into memory when the app is created, so a request can
@@ -11,7 +11,7 @@ never reach the filesystem (no path traversal surface at all).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,8 @@ MEDIA_TYPES: dict[str, str] = {
 
 @dataclass(frozen=True)
 class PanelSettings:
-    allowed_roots: Sequence[Path]
+    # A fixed list, or a callable returning the current one (re-evaluated per request).
+    allowed_roots: Sequence[Path] | Callable[[], Sequence[Path]]
     llm_enabled: bool
     max_path_chars: int
 
@@ -75,8 +76,9 @@ def _asset_response(asset: Asset) -> Response:
 
 
 def panel_config(settings: PanelSettings) -> dict[str, Any]:
+    roots = settings.allowed_roots() if callable(settings.allowed_roots) else settings.allowed_roots
     return {
-        "allowed_roots": [str(root.expanduser().resolve()) for root in settings.allowed_roots],
+        "allowed_roots": [str(root.expanduser().resolve()) for root in roots],
         "llm_available": settings.llm_enabled,
         "max_path_chars": settings.max_path_chars,
     }
