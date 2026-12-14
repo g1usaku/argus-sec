@@ -1,0 +1,156 @@
+// Unit tests for the panel's pure JS logic: `node --test tests/js/`.
+// Run from pytest by tests/test_web.py (skipped when Node.js is missing).
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  ApiError,
+  NETWORK_ERROR,
+  buildScanRequest,
+  describeError,
+  requestJson,
+  runScan,
+  validatePath,
+} from "../../src/argus/web/static/js/api.js";
+import { isSafeAttribute } from "../../src/argus/web/static/js/dom.js";
+import { reportBaseName, reportJsonText } from "../../src/argus/web/static/js/export.js";
+import {
+  filterFindings,
+  locationLabel,
+  normalizeFinding,
+  skippedByReason,
+  summaryModel,
+} from "../../src/argus/web/static/js/model.js";
+
+const RAW = [
+  { id: "a", severity: "high", category: "secret", title: "Token", file_path: "app/x.py",
+    line_start: 3, line_end: 3, snippet: "TOKEN = '****'", masked_secret: "ab****yz", verified: true,
+    rule_id: "github-token", recommendation: "Rotate" },
+  { id: "b", severity: "low", category: "config", title: "Debug on", file_path: ".env",
+    line_start: 1, line_end: 2, snippet: "DEBUG=true", rule_id: "debug-enabled" },
+  { id: "c", severity: "evil<script>", category: "???", title: "", file_path: "z.js", line_start: -4 },
+];
+
+test("buildScanRequest never asks for LLM unless the server allows it", () => {
+  assert.deepEqual(buildScanRequest("  /src  ", true, false), { path: "/src", format: "both", llm: false });
+  assert.deepEqual(buildScanRequest("/src", true, true), { path: "/src", format: "both", llm: true });
+  assert.equal(buildScanRequest("/src", false, true).llm, false);
+});
+
+test("validatePath mirrors the server's rules", () => {
+  assert.match(validatePath("   "), /Укажите/);
+  assert.match(validatePath("a\u0000b"), /NUL/);
+  assert.match(validatePath("x".repeat(11), 10), /10/);
+  assert.equal(validatePath("/ok"), null);
+});
+
+test("describeError covers every documented status and connection loss", () => {
+  assert.match(describeError(NETWORK_ERROR), /Нет связи/);
+  assert.match(describeError(403, "path is outside the directories this server may scan"), /ARGUS_API_ALLOWED_ROOTS/);
+  assert.match(describeError(403, "LLM mode is disabled on this server"), /ARGUS_API_ENABLE_LLM/);
+  assert.match(describeError(404, "path does not exist"), /не найдена/);
+  assert.match(describeError(422, [{ loc: ["body", "path"], msg: "String should have at least 1 character" }]), /at least 1/);
+  assert.match(describeError(429, "another scan is running"), /другое сканирование/);
+  assert.match(describeError(503, "x"), /LLM-провайдер/);
+  assert.match(describeError(500, "internal error"), /Внутренняя/);
+  assert.match(describeError(400, "limits.max_files may not exceed"), /Лимит/);
+  assert.match(describeError(418), /418/);
+});
+
+function fakeFetch(status, body, { throws = false, invalidJson = false } = {}) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init });
+    if (throws) throw new TypeError("Failed to fetch");
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => {
+        if (invalidJson) throw new SyntaxError("bad json");
+        return body;
+      },
+    };
+  };
+  return { impl, calls };
+}
+
+test("runScan posts JSON to /scans and returns the body", async () => {
+  const { impl, calls } = fakeFetch(200, { summary: { findings_total: 0 } });
+  const body = await runScan(buildScanRequest("/r", false, false), impl);
+  assert.equal(body.summary.findings_total, 0);
+  assert.equal(calls[0].url, "/scans");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(calls[0].init.body), { path: "/r", format: "both", llm: false });
+});
+
+test("requestJson maps HTTP errors and network failures to ApiError", async () => {
+  await assert.rejects(requestJson("/scans", {}, fakeFetch(429, { detail: "another scan is running; retry later" }).impl),
+    (e) => e instanceof ApiError && e.status === 429 && /другое/.test(e.message));
+  await assert.rejects(requestJson("/scans", {}, fakeFetch(0, null, { throws: true }).impl),
+    (e) => e instanceof ApiError && e.status === NETWORK_ERROR);
+  await assert.rejects(requestJson("/scans", {}, fakeFetch(502, null, { invalidJson: true }).impl),
+    (e) => e instanceof ApiError && e.status === 502);
+  await assert.rejects(requestJson("/health", {}, fakeFetch(200, null, { invalidJson: true }).impl),
+    (e) => e instanceof ApiError && /некорректный/.test(e.message));
+});
+
+test("normalizeFinding keeps only known enum values", () => {
+  const [a, , c] = RAW.map(normalizeFinding);
+  assert.equal(a.maskedSecret, "ab****yz");
+  assert.equal(a.verified, true);
+  assert.equal(c.severity, "info");
+  assert.equal(c.category, "logic");
+  assert.equal(c.lineStart, 1);
+  assert.equal(c.title, "Без названия");
+});
+
+test("filterFindings applies severity, category and text query", () => {
+  const all = RAW.map(normalizeFinding);
+  const every = { severities: new Set(["critical", "high", "medium", "low", "info"]), categories: new Set(["secret", "config", "logic"]) };
+  assert.equal(filterFindings(all, every).length, 3);
+  assert.deepEqual(filterFindings(all, { ...every, severities: new Set(["high"]) }).map((f) => f.id), ["a"]);
+  assert.deepEqual(filterFindings(all, { ...every, categories: new Set(["config"]) }).map((f) => f.id), ["b"]);
+  assert.deepEqual(filterFindings(all, { ...every, query: "  .ENV " }).map((f) => f.id), ["b"]);
+  assert.deepEqual(filterFindings(all, { ...every, query: "github-token" }).map((f) => f.id), ["a"]);
+});
+
+test("locationLabel shows a single line or a range", () => {
+  const [a, b] = RAW.map(normalizeFinding);
+  assert.equal(locationLabel(a), "app/x.py:3");
+  assert.equal(locationLabel(b), ".env:1–2");
+});
+
+test("summaryModel counts severities, categories and verification", () => {
+  const m = summaryModel({
+    files_collected: 10, files_skipped: 2, findings_total: 4, findings_verified: 1,
+    findings_by_severity: { critical: 1, high: 3 }, findings_by_category: { secret: 4 },
+    max_severity: "critical", llm_enabled: true,
+  });
+  assert.deepEqual(m.severities.map((s) => s.count), [1, 3, 0, 0, 0]);
+  assert.deepEqual(m.categories.map((s) => s.count), [4, 0, 0]);
+  assert.equal(m.verifiedPercent, 25);
+  assert.equal(m.unverified, 3);
+  assert.equal(m.llmEnabled, true);
+  assert.equal(summaryModel(null).total, 0);
+});
+
+test("skippedByReason groups and sorts", () => {
+  const groups = skippedByReason([{ reason: "binary_file" }, { reason: "symlink" }, { reason: "binary_file" }]);
+  assert.deepEqual(groups.map((g) => [g.reason, g.count]), [["binary_file", 2], ["symlink", 1]]);
+});
+
+test("export file names are safe", () => {
+  assert.equal(reportBaseName("my repo"), "my_repo.argus");
+  assert.equal(reportBaseName("../../etc"), "etc.argus");
+  assert.equal(reportBaseName(undefined), "scan.argus");
+  assert.equal(reportJsonText({ a: 1 }), '{\n  "a": 1\n}\n');
+});
+
+test("only inert attributes may be set from data", () => {
+  for (const name of ["onclick", "onerror", "href", "src", "style", "srcdoc", "formaction"]) {
+    assert.equal(isSafeAttribute(name), false, name);
+  }
+  assert.equal(isSafeAttribute("data-severity"), true);
+});

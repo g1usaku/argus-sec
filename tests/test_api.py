@@ -33,7 +33,8 @@ def roots(tmp_path: Path, clean_app: Path, vulnerable_app: Path) -> list[Path]:
 
 def client_for(roots: list[Path], *, llm: bool = False, factory=None, **kwargs) -> TestClient:
     settings = ApiSettings(allowed_roots=roots, llm_enabled=llm, **kwargs)
-    return TestClient(create_app(settings, llm_factory=factory), raise_server_exceptions=False)
+    app = create_app(settings, llm_factory=factory)
+    return TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
 
 
 def test_health(roots: list[Path]) -> None:

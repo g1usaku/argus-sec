@@ -6,8 +6,8 @@ finds secrets and dangerous settings; an optional LLM loop (Logic Auditor → Ve
 looks for logic vulnerabilities and filters its own false positives. Everything is
 built to run safely on an ordinary laptop.
 
-> Status: **Stage 5 — complete**: collector, deterministic scanners, reports, CLI,
-> LLM agent loop and HTTP API, covered by an offline test suite (Python 3.11+).
+> Status: **Stage 6 — complete**: collector, deterministic scanners, reports, CLI,
+> LLM agent loop, HTTP API and local web panel, covered by an offline test suite (Python 3.11+).
 
 ## Architecture
 
@@ -58,6 +58,7 @@ built to run safely on an ordinary laptop.
 | `pipeline.py` | `run_scan` / `run_scan_async`: the single end-to-end path for CLI and API |
 | `cli.py` | `argus scan` |
 | `api.py` | FastAPI app: `GET /health`, `POST /scans` |
+| `web/` | Local web panel for `argus-api`: routes and static whitelist (`routes.py`), Host/loopback guards and CSP (`security.py`), plain HTML/CSS/ES modules (`static/`) |
 
 ## Quick start
 
@@ -123,6 +124,42 @@ The API binds to `127.0.0.1`, reports only the scanned directory's name (no
 absolute server paths), and serves LLM scans only when `ARGUS_API_ENABLE_LLM=1`
 **and** the request sets `"llm": true`.
 
+## Web panel
+
+`argus-api` also serves a small single-page panel (plain HTML/CSS/JS, no Node.js
+or bundler needed at runtime):
+
+```bash
+pip install -e ".[api]"
+ARGUS_API_ALLOWED_ROOTS=$HOME/code argus-api
+# open http://127.0.0.1:8000/ui/
+```
+
+* **Status bar**: server availability, ARGUS version, whether LLM mode is allowed.
+* **Scan**: enter a folder path (the allowed roots are listed and can be clicked to
+  fill the field), optionally enable LLM (only possible when the server sets
+  `ARGUS_API_ENABLE_LLM=1`; costs tokens), press «Запустить скан». API errors
+  (`403`, `404`, `422`, `429`, `503`, lost connection) are shown as readable messages.
+* **Summary**: counts by severity and category, verified vs. unverified findings,
+  collected/skipped files.
+* **Findings**: filter by severity and category, search by text or path; each card
+  shows file:line, rule, verification status, masked snippet/secret and the fix.
+* **Export**: download the received report as JSON or Markdown; the file is built
+  in the browser, nothing is written on the server.
+
+Security: the panel is just another client of `POST /scans`, so allowed roots,
+limits and the LLM double opt-in apply unchanged. It shows only the already
+sanitised API fields, builds the DOM with `textContent` (never `innerHTML`) and is
+served with a strict Content-Security-Policy (`script-src 'self'`, no inline code,
+no third-party origins). The `/ui/` routes answer loopback clients only, and the
+whole API rejects requests whose `Host` header is not trusted, which blocks
+DNS-rebinding attacks from other websites open in the browser.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ARGUS_API_ENABLE_UI` | `1` | `0` turns the panel off (API only) |
+| `ARGUS_API_TRUSTED_HOSTS` | *(empty)* | extra `Host` names to accept, comma-separated (`127.0.0.1`, `localhost`, `::1` and a specific `ARGUS_API_HOST` are always trusted; `*` disables the check) |
+
 ## Keeping false positives down
 
 1. **Deterministic first.** Precise provider patterns run before generic ones; overlapping matches collapse into one finding.
@@ -161,6 +198,13 @@ Rules for secrets and configs live in [`config/rules.yaml`](config/rules.yaml).
 pytest                    # whole suite, offline
 pytest tests/test_api.py  # one area
 ```
+
+`tests/test_web.py` covers the panel: static serving and headers, loopback/Host
+guards, the panel's API requests, static XSS checks, the JS unit tests
+(`node --test tests/js/panel.test.mjs`, skipped without Node.js) and an end-to-end
+browser run with Playwright + Chromium (marker `browser`, skipped when
+`require('playwright')` fails in Node). `pytest -m browser --panel-screenshot panel.png`
+saves a screenshot.
 
 The LLM is replaced by a scripted fake provider (`tests/fakes.py`),
 and provider-shaped test tokens are generated at runtime, so no real-looking key is

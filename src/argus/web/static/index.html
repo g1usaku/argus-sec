@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ARGUS — локальная панель</title>
+  <link rel="stylesheet" href="/ui/assets/panel.css">
+  <script type="module" src="/ui/assets/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">ARGUS</span>
+      <span class="brand-sub">сканер кода, секретов и конфигураций</span>
+    </div>
+    <div class="status" id="server-status" role="status" aria-live="polite">
+      <span class="status-dot" id="status-dot" data-state="pending" aria-hidden="true"></span>
+      <span id="status-text">Проверяю сервер…</span>
+      <span class="status-item" id="status-version"></span>
+      <span class="status-item" id="status-llm"></span>
+      <button type="button" class="link-button" id="status-retry" hidden>Повторить</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel" aria-labelledby="scan-title">
+      <h2 id="scan-title">Запуск проверки</h2>
+      <form id="scan-form" class="scan-form" autocomplete="off" novalidate>
+        <label class="field-label" for="scan-path">Путь к папке на этом компьютере</label>
+        <input id="scan-path" name="path" type="text" spellcheck="false" required
+               placeholder="/home/user/code/my-repo" aria-describedby="roots-hint">
+        <div class="hint" id="roots-hint">
+          <span id="roots-hint-text">Можно сканировать только папки внутри разрешённых каталогов (ARGUS_API_ALLOWED_ROOTS).</span>
+          <ul class="roots" id="roots-list"></ul>
+        </div>
+
+        <div class="llm-row">
+          <label class="toggle">
+            <input type="checkbox" id="scan-llm" disabled>
+            <span>Использовать LLM-агентов (Logic Auditor и Verifier)</span>
+          </label>
+          <p class="hint" id="llm-hint">LLM-режим выключен на сервере (нужен ARGUS_API_ENABLE_LLM=1).</p>
+          <p class="warning" id="llm-warning" hidden>
+            Внимание: LLM-режим отправляет замаскированные фрагменты кода провайдеру и расходует токены.
+          </p>
+        </div>
+
+        <div class="actions">
+          <button type="submit" class="primary" id="scan-run">Запустить скан</button>
+          <p class="scan-message" id="scan-message" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" id="results" aria-labelledby="results-title" hidden>
+      <div class="results-head">
+        <div>
+          <h2 id="results-title">Сводка</h2>
+          <p class="meta" id="results-meta"></p>
+        </div>
+        <div class="export">
+          <button type="button" id="download-json">Скачать JSON</button>
+          <button type="button" id="download-md" hidden>Скачать Markdown</button>
+        </div>
+      </div>
+
+      <div class="cards" id="severity-cards"></div>
+      <div class="summary-grid">
+        <div class="summary-block">
+          <h3>По категориям</h3>
+          <ul class="bars" id="category-list"></ul>
+        </div>
+        <div class="summary-block">
+          <h3>Проверка находок</h3>
+          <progress id="verified-progress" max="100" value="0" aria-labelledby="verified-text"></progress>
+          <p id="verified-text"></p>
+        </div>
+        <div class="summary-block">
+          <h3>Файлы</h3>
+          <p id="files-text"></p>
+          <ul class="plain" id="skipped-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="findings" aria-labelledby="findings-title" hidden>
+      <h2 id="findings-title">Находки</h2>
+      <div class="filters" role="group" aria-label="Фильтры находок">
+        <fieldset class="chips" id="filter-severity">
+          <legend>Критичность</legend>
+        </fieldset>
+        <fieldset class="chips" id="filter-category">
+          <legend>Категория</legend>
+        </fieldset>
+        <label class="search">
+          <span class="field-label">Поиск по тексту и пути</span>
+          <input type="search" id="filter-query" placeholder="например, settings.py или debug">
+        </label>
+      </div>
+      <p class="meta" id="findings-count" aria-live="polite"></p>
+      <div class="finding-list" id="finding-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Панель работает только локально. Секреты в отчёте уже замаскированы сервером.
+  </footer>
+</body>
+</html>

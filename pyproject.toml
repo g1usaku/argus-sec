@@ -42,3 +42,6 @@ packages = ["src/argus"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
+markers = [
+    "browser: drives the web panel in Chromium via Node.js Playwright (skipped if unavailable)",
+]
