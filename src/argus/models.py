@@ -7,6 +7,7 @@ silently ignored.
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Self
@@ -38,6 +39,7 @@ DEFAULT_IGNORED_EXTENSIONS: tuple[str, ...] = (
     ".sqlite", ".db",
     ".min.js", ".min.css", ".map",
     ".lock", "-lock.json", "-lock.yaml",
+    ".argus.json", ".argus.md",
 )
 
 
@@ -122,6 +124,20 @@ class Severity(StrEnum):
     LOW = "low"
     INFO = "info"
 
+    @property
+    def rank(self) -> int:
+        """Higher is more severe: critical=4 ... info=0."""
+        return _SEVERITY_RANK[self]
+
+
+_SEVERITY_RANK = {
+    Severity.CRITICAL: 4,
+    Severity.HIGH: 3,
+    Severity.MEDIUM: 2,
+    Severity.LOW: 1,
+    Severity.INFO: 0,
+}
+
 
 class FindingCategory(StrEnum):
     SECRET = "secret"
@@ -166,3 +182,5 @@ class ScanReport(BaseModel):
     skipped_files: list[SkippedFile] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     stats: dict[str, int] = Field(default_factory=dict)
+    generated_at: datetime | None = None
+    tool_version: str | None = None
