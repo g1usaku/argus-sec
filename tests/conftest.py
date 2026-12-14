@@ -67,3 +67,13 @@ def isolated_user_state(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
     state_dir = tmp_path_factory.mktemp("argus_state")
     monkeypatch.setenv("ARGUS_STATE_DIR", str(state_dir))
     return state_dir
+
+
+@pytest.fixture(autouse=True)
+def no_real_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never read or write the developer's real OS keyring."""
+    try:
+        from argus.api import secret_store
+    except ImportError:  # fastapi missing: API tests are skipped anyway
+        return
+    monkeypatch.setattr(secret_store, "_load_keyring", lambda: None)

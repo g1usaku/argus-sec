@@ -217,6 +217,8 @@ def create_app(
     if settings.ui_enabled:
         roots.ensure_initialized()  # first start: an empty state in this user's home
     llm_mode = LlmController(roots, env_enabled=settings.llm_enabled, ui_enabled=settings.ui_enabled)
+    if settings.ui_enabled:
+        llm_mode.migrate_legacy_key()  # plaintext key from an older version -> OS secret store
 
     def make_llm(limits: ScanLimits) -> LLMClient:
         if llm_factory is not None:

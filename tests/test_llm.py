@@ -17,10 +17,20 @@ pytest.importorskip("fastapi.testclient")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from fakes import FakeProvider, make_client, oracle  # noqa: E402
+from fakes import FakeKeyring, FakeProvider, make_client, oracle  # noqa: E402
 
 from argus import api as api_module  # noqa: E402
 from argus.api import ApiSettings, create_app  # noqa: E402
+from argus.api import secret_store  # noqa: E402
+from argus.api.secret_store import (  # noqa: E402
+    SERVICE_NAME,
+    DpapiStore,
+    KeyringStore,
+    UnavailableStore,
+    account_name,
+    keyring_is_secure,
+    select_secret_store,
+)
 
 LOCAL = ("127.0.0.1", 50000)
 WRITE = {"X-Argus-Client": "panel"}
@@ -31,6 +41,13 @@ KEY = "sk-ant-test-" + "0123456789abcdef" + "WXYZ"
 def no_env_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ARGUS_API_ENABLE_LLM"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def fake_keyring(monkeypatch: pytest.MonkeyPatch) -> FakeKeyring:
+    ring = FakeKeyring()
+    monkeypatch.setattr(secret_store, "_load_keyring", lambda: ring)
+    return ring
 
 
 @pytest.fixture
@@ -57,6 +74,8 @@ def test_default_status(clean_app: Path) -> None:
         "enabled": False, "source": "env", "env_enabled": False, "user_choice": None,
         "configured_provider": "anthropic", "provider_installed": body["provider_installed"],
         "has_api_key": False, "key_source": None, "key_hint": None,
+        "secure_storage": False, "secure_storage_backend": "unavailable",
+        "secure_storage_label": body["secure_storage_label"], "legacy_key_dropped": False,
     }
 
 
@@ -107,7 +126,7 @@ def test_choice_survives_app_restart(clean_app: Path) -> None:
     assert client_for([clean_app]).get("/api/v1/llm").json()["enabled"] is True
 
 
-def test_settings_are_isolated_per_state_dir(clean_app: Path, tmp_path: Path) -> None:
+def test_settings_are_isolated_per_state_dir(clean_app: Path, tmp_path: Path, fake_keyring: FakeKeyring) -> None:
     alice = client_for([clean_app], state_dir=tmp_path / "alice")
     bob = client_for([clean_app], state_dir=tmp_path / "bob")
     alice.patch("/api/v1/llm", json={"enabled": True, "api_key": KEY}, headers=WRITE)
@@ -115,6 +134,8 @@ def test_settings_are_isolated_per_state_dir(clean_app: Path, tmp_path: Path) ->
     bob_status = bob.get("/api/v1/llm").json()
     assert bob_status["enabled"] is False and bob_status["has_api_key"] is False
     assert KEY not in (tmp_path / "bob" / "state.json").read_text(encoding="utf-8")
+    assert KEY not in (tmp_path / "alice" / "state.json").read_text(encoding="utf-8")
+    assert list(fake_keyring.vault) == [(SERVICE_NAME, account_name(tmp_path / "alice"))]
 
 
 def test_settings_are_isolated_via_env(clean_app: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,23 +148,33 @@ def test_settings_are_isolated_via_env(clean_app: Path, tmp_path: Path, monkeypa
 # --------------------------------------------------------------------------- #
 # API key
 # --------------------------------------------------------------------------- #
-def test_save_and_clear_key(clean_app: Path, isolated_user_state: Path) -> None:
+def test_save_and_clear_key(clean_app: Path, isolated_user_state: Path, fake_keyring: FakeKeyring) -> None:
     c = client_for([clean_app])
     res = c.patch("/api/v1/llm", json={"api_key": f"  {KEY}  "}, headers=WRITE)
     assert res.status_code == 200
     body = res.json()
-    assert body["has_api_key"] is True and body["key_source"] == "state" and body["key_hint"] == "…WXYZ"
+    assert body["has_api_key"] is True and body["key_source"] == "keyring" and body["key_hint"] == "…WXYZ"
+    assert body["secure_storage"] is True and body["secure_storage_label"] == "FakeVault"
     assert body["enabled"] is False  # saving a key does not switch the mode on
     assert KEY not in res.text and KEY not in c.get("/api/v1/llm").text
     for path in ("/health", "/ui/config", "/api/v1/settings", "/api/v1/roots"):
         assert KEY not in c.get(path).text
-    assert state(isolated_user_state)["llm"]["api_key"] == KEY
+    # The key is in the OS secret store; state.json has metadata only.
+    assert fake_keyring.vault == {(SERVICE_NAME, account_name(isolated_user_state)): KEY}
+    raw = (isolated_user_state / "state.json").read_text(encoding="utf-8")
+    assert KEY not in raw and "api_key" not in raw
+    assert state(isolated_user_state)["llm"] == {
+        "enabled": None, "has_secret": True, "secret_backend": "keyring", "key_hint": "…WXYZ",
+        "legacy_key_dropped": False, "updated_at": state(isolated_user_state)["llm"]["updated_at"],
+    }
     if os.name != "nt":
         assert ((isolated_user_state / "state.json").stat().st_mode & 0o777) == 0o600
 
     cleared = c.patch("/api/v1/llm", json={"api_key": None}, headers=WRITE).json()
     assert cleared["has_api_key"] is False and cleared["key_hint"] is None
-    assert state(isolated_user_state)["llm"]["api_key"] is None
+    assert fake_keyring.vault == {}
+    assert state(isolated_user_state)["llm"]["has_secret"] is False
+    assert c.patch("/api/v1/llm", json={"api_key": None}, headers=WRITE).status_code == 200  # idempotent
 
 
 def test_env_key_is_reported_not_returned(clean_app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,7 +185,7 @@ def test_env_key_is_reported_not_returned(clean_app: Path, monkeypatch: pytest.M
 
 
 def test_saved_key_is_passed_to_the_default_factory(
-    clean_app: Path, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    clean_app: Path, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch, fake_keyring: FakeKeyring
 ) -> None:
     seen: list[str | None] = []
 
@@ -174,10 +205,12 @@ def test_saved_key_is_passed_to_the_default_factory(
 
 
 @pytest.mark.parametrize("bad", ["short", "has space in the middle of key", "x" * 600, "ключ-кириллицей-1234567890"])
-def test_invalid_key_rejected_without_echo(clean_app: Path, bad: str, isolated_user_state: Path) -> None:
+def test_invalid_key_rejected_without_echo(
+    clean_app: Path, bad: str, isolated_user_state: Path, fake_keyring: FakeKeyring
+) -> None:
     res = client_for([clean_app]).patch("/api/v1/llm", json={"api_key": bad}, headers=WRITE)
     assert res.status_code == 422 and bad not in res.text
-    assert state(isolated_user_state)["llm"]["api_key"] is None
+    assert fake_keyring.vault == {} and state(isolated_user_state)["llm"]["has_secret"] is False
 
 
 def test_unknown_fields_rejected(clean_app: Path) -> None:
@@ -185,10 +218,13 @@ def test_unknown_fields_rejected(clean_app: Path) -> None:
     assert res.status_code == 422
 
 
-def test_tampered_key_in_state_is_ignored(clean_app: Path, isolated_user_state: Path) -> None:
-    (isolated_user_state / "state.json").write_text(json.dumps({"llm": {"enabled": "yes", "api_key": "a b"}}), encoding="utf-8")
+def test_tampered_llm_state_is_ignored(clean_app: Path, isolated_user_state: Path) -> None:
+    (isolated_user_state / "state.json").write_text(json.dumps({"llm": {
+        "enabled": "yes", "api_key": "a b", "has_secret": True, "secret_backend": "plaintext", "key_hint": "<b>",
+    }}), encoding="utf-8")
     body = client_for([clean_app]).get("/api/v1/llm").json()
-    assert body["enabled"] is False and body["has_api_key"] is False
+    assert body["enabled"] is False and body["has_api_key"] is False and body["key_hint"] is None
+    assert "api_key" not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -208,7 +244,8 @@ def test_non_local_clients_refused(clean_app: Path, client_host: str, isolated_u
     c = client_for([clean_app], client=(client_host, 40000))
     assert c.patch("/api/v1/llm", json={"enabled": True, "api_key": KEY}, headers=WRITE).status_code == 403
     assert c.get("/api/v1/llm").status_code == 403
-    assert state(isolated_user_state)["llm"] == {"enabled": None, "api_key": None, "updated_at": None}
+    assert state(isolated_user_state)["llm"]["enabled"] is None
+    assert state(isolated_user_state)["llm"]["has_secret"] is False
 
 
 def test_missing_client_header_or_foreign_origin_refused(clean_app: Path, isolated_user_state: Path) -> None:
@@ -221,3 +258,124 @@ def test_missing_client_header_or_foreign_origin_refused(clean_app: Path, isolat
 
 def test_llm_endpoints_hidden_from_openapi(clean_app: Path) -> None:
     assert set(client_for([clean_app]).get("/openapi.json").json()["paths"]) == {"/health", "/scans"}
+
+
+# --------------------------------------------------------------------------- #
+# Secret storage backends, failures and migration
+# --------------------------------------------------------------------------- #
+def test_no_secure_store_gives_clear_error(clean_app: Path, isolated_user_state: Path) -> None:
+    c = client_for([clean_app])  # keyring disabled by conftest, not Windows: nothing secure
+    assert c.get("/api/v1/llm").json()["secure_storage"] is False
+    res = c.patch("/api/v1/llm", json={"api_key": KEY}, headers=WRITE)
+    assert res.status_code == 503
+    assert "ANTHROPIC_API_KEY" in res.json()["detail"] and KEY not in res.text
+    assert KEY not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
+    # Switching the mode itself still works without a key store.
+    assert c.patch("/api/v1/llm", json={"enabled": True}, headers=WRITE).json()["enabled"] is True
+
+
+def test_keyring_failure_is_reported(clean_app: Path, fake_keyring: FakeKeyring, isolated_user_state: Path) -> None:
+    fake_keyring.fail_on_set = True
+    res = client_for([clean_app]).patch("/api/v1/llm", json={"api_key": KEY}, headers=WRITE)
+    assert res.status_code == 503 and "keyring" in res.json()["detail"]
+    assert state(isolated_user_state)["llm"]["has_secret"] is False
+
+
+def legacy_state(state_dir: Path) -> None:
+    (state_dir / "state.json").write_text(json.dumps({
+        "version": 1, "allowed_roots": [], "llm": {"enabled": True, "api_key": KEY, "updated_at": None},
+    }), encoding="utf-8")
+
+
+def test_legacy_plaintext_key_is_migrated(
+    clean_app: Path, isolated_user_state: Path, fake_keyring: FakeKeyring, provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legacy_state(isolated_user_state)
+    seen: list[str | None] = []
+    monkeypatch.setattr(api_module, "_default_llm_factory",
+                        lambda limits, api_key=None: seen.append(api_key) or make_client(provider))
+    c = client_for([clean_app])  # migration runs at startup
+    raw = (isolated_user_state / "state.json").read_text(encoding="utf-8")
+    assert KEY not in raw and "api_key" not in raw
+    assert fake_keyring.vault[(SERVICE_NAME, account_name(isolated_user_state))] == KEY
+    body = c.get("/api/v1/llm").json()
+    assert body["enabled"] is True and body["key_source"] == "keyring" and body["key_hint"] == "…WXYZ"
+    assert c.post("/scans", json={"path": str(clean_app), "llm": True}).status_code == 200
+    assert seen == [KEY]
+
+
+def test_legacy_key_dropped_when_no_secure_store(clean_app: Path, isolated_user_state: Path) -> None:
+    legacy_state(isolated_user_state)
+    body = client_for([clean_app]).get("/api/v1/llm").json()
+    assert KEY not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
+    assert body["legacy_key_dropped"] is True and body["has_api_key"] is False
+
+
+def test_legacy_key_migrated_even_if_written_while_running(
+    clean_app: Path, isolated_user_state: Path, fake_keyring: FakeKeyring
+) -> None:
+    c = client_for([clean_app])
+    legacy_state(isolated_user_state)
+    assert c.get("/api/v1/llm").json()["key_source"] == "keyring"
+    assert KEY not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
+
+
+def test_insecure_keyring_backends_are_refused() -> None:
+    import types
+
+    def module_with(cls_module: str, cls_name: str, priority: float) -> types.SimpleNamespace:
+        cls = type(cls_name, (), {"priority": priority})
+        cls.__module__ = cls_module
+        return types.SimpleNamespace(get_keyring=lambda: cls())
+
+    assert keyring_is_secure(module_with("keyring.backends.Windows", "WinVaultKeyring", 5))
+    assert not keyring_is_secure(module_with("keyring.backends.fail", "Keyring", 0))
+    assert not keyring_is_secure(module_with("keyring.backends.null", "Keyring", 1))
+    assert not keyring_is_secure(module_with("keyrings.alt.file", "PlaintextKeyring", 0.5))
+    assert not keyring_is_secure(module_with("x", "Zero", 0))
+
+
+def test_store_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_keyring: FakeKeyring) -> None:
+    assert isinstance(select_secret_store(tmp_path), KeyringStore)
+    monkeypatch.setattr(secret_store, "_load_keyring", lambda: None)
+    if os.name != "nt":
+        assert isinstance(select_secret_store(tmp_path), UnavailableStore)
+
+
+def test_real_keyring_package_in_headless_env_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    keyring = pytest.importorskip("keyring")
+    from keyring.backends import fail
+
+    monkeypatch.setattr(keyring, "get_keyring", lambda: fail.Keyring())
+    monkeypatch.setattr(secret_store, "_load_keyring", lambda: keyring)
+    if os.name != "nt":
+        assert isinstance(select_secret_store(tmp_path), UnavailableStore)
+
+
+def test_dpapi_store_roundtrip_with_fake_crypto(tmp_path: Path) -> None:
+    protect = lambda data: bytes(b ^ 0x5A for b in data)  # noqa: E731 - stands in for CryptProtectData
+    store = DpapiStore(tmp_path, protect=protect, unprotect=protect)
+    assert store.get() is None
+    store.set(KEY)
+    blob = (tmp_path / "llm_key.dpapi").read_bytes()
+    assert KEY.encode() not in blob
+    assert store.get() == KEY
+    store.delete()
+    store.delete()
+    assert store.get() is None and not (tmp_path / "llm_key.dpapi").exists()
+
+
+def test_dpapi_store_via_api(clean_app: Path, isolated_user_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from argus.api import llm as llm_module
+
+    protect = lambda data: data[::-1]  # noqa: E731
+    monkeypatch.setattr(llm_module, "select_secret_store",
+                        lambda state_dir: DpapiStore(state_dir, protect=protect, unprotect=protect))
+    c = client_for([clean_app])
+    body = c.patch("/api/v1/llm", json={"api_key": KEY}, headers=WRITE).json()
+    assert body["key_source"] == "dpapi" and body["secure_storage_label"] == "Windows DPAPI"
+    assert KEY not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
+    assert (isolated_user_state / "llm_key.dpapi").exists()
+    c.patch("/api/v1/llm", json={"api_key": None}, headers=WRITE)
+    assert not (isolated_user_state / "llm_key.dpapi").exists()

@@ -334,6 +334,12 @@ def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str
     uvicorn = pytest.importorskip("uvicorn")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ARGUS_API_ENABLE_LLM"):
         monkeypatch.delenv(name, raising=False)
+    from fakes import FakeKeyring
+
+    from argus.api import secret_store
+
+    ring = FakeKeyring()  # stands in for Credential Manager / Keychain in the browser run
+    monkeypatch.setattr(secret_store, "_load_keyring", lambda: ring)
     port = _free_port()
     app = create_app(ApiSettings(allowed_roots=[tmp_path / "allowed"]))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -352,7 +358,8 @@ def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str
 
 @pytest.mark.browser
 def test_panel_in_browser(
-    tmp_path: Path, live_server: str, vulnerable_raw_secrets: tuple[str, ...], request: pytest.FixtureRequest
+    tmp_path: Path, live_server: str, vulnerable_raw_secrets: tuple[str, ...], request: pytest.FixtureRequest,
+    isolated_user_state: Path,
 ) -> None:
     if not _has_playwright():
         pytest.skip("Node.js Playwright is not available")
@@ -384,6 +391,7 @@ def test_panel_in_browser(
     assert out["llmKeyBlockAfterSave"] is False and out["llmPageHasKey"] is False
     assert out["scanMessageAfterEnter"] == out["emptyMessage"]  # Enter in the key field did not scan
     assert out["llmCheckedAfterReload"] is True and out["llmHeaderAfter"] == "LLM: выключен"
+    assert "sk-ant-e2e" not in (isolated_user_state / "state.json").read_text(encoding="utf-8")
     assert out["roots"] == [str(allowed.resolve())]
     # XSS: payloads are shown as text, never executed or parsed.
     assert out["xssCards"] == 2 and out["totalCard"] == "2"
