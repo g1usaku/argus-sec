@@ -1,0 +1,182 @@
+# ARGUS deterministic rules (Stage 2).
+# Override the path with ARGUS_RULES_PATH. Unknown keys, broken YAML or invalid
+# regexes abort the run with RulesConfigError.
+#
+# Regex conventions (ReDoS hygiene): every quantifier is bounded ({m,n}), no
+# nested quantifiers, and lines longer than scan.max_line_chars are not matched.
+# Secret rules must expose the secret value as the named group (?P<secret>...).
+
+scan:
+  max_line_chars: 1000        # longer lines (minified code, blobs) are skipped
+  max_findings_per_file: 50   # stop reporting a file after this many findings
+  max_block_lines: 100        # max lines searched for the END of a PEM block
+
+secrets:
+  entropy:
+    threshold: 3.5            # Shannon entropy, bits per character
+    min_length: 16
+    max_length: 200
+  placeholder_markers:
+    - example
+    - changeme
+    - change_me
+    - dummy
+    - sample
+    - placeholder
+    - test
+    - xxxx
+    - your_
+    - your-
+    - redacted
+    - "<"
+    - "***"
+  # Values starting with these are references, not literals: ${VAR}, {{ var }}, %(var)s
+  reference_prefixes: ["$", "{{", "%(", "<", "os.environ", "process.env"]
+
+  rules:
+    - id: aws-access-key-id
+      title: AWS access key ID
+      severity: critical
+      pattern: '\b(?P<secret>(?:AKIA|ASIA)[0-9A-Z]{16})\b'
+
+    - id: aws-secret-access-key
+      title: AWS secret access key
+      severity: critical
+      pattern: '(?i)aws_?secret_?access_?key\w{0,20}["'']?\s{0,5}[:=]\s{0,5}["'']?(?P<secret>[A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])'
+
+    - id: github-token
+      title: GitHub token
+      severity: high
+      pattern: '\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}))\b'
+
+    - id: gitlab-token
+      title: GitLab personal access token
+      severity: high
+      pattern: '\b(?P<secret>glpat-[A-Za-z0-9_-]{20,50})(?![A-Za-z0-9_-])'
+
+    - id: slack-token
+      title: Slack token
+      severity: high
+      pattern: '\b(?P<secret>xox[abprs]-[A-Za-z0-9-]{10,100})(?![A-Za-z0-9-])'
+
+    - id: stripe-live-key
+      title: Stripe live secret key
+      severity: critical
+      pattern: '\b(?P<secret>(?:sk|rk)_live_[A-Za-z0-9]{24,99})\b'
+
+    - id: jwt
+      title: JSON Web Token
+      severity: medium
+      pattern: '\b(?P<secret>eyJ[A-Za-z0-9_-]{10,500}\.eyJ[A-Za-z0-9_-]{10,1000}\.[A-Za-z0-9_-]{10,500})(?![A-Za-z0-9_-])'
+
+    - id: bearer-token
+      title: Hard-coded Bearer token
+      severity: medium
+      check_entropy: true
+      pattern: '(?i)\bbearer\s{1,5}(?P<secret>[A-Za-z0-9._~+/-]{16,200}={0,2})(?![A-Za-z0-9._~+/=-])'
+
+    - id: private-key
+      title: Private key (PEM)
+      severity: critical
+      pattern: '(?P<secret>-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----)'
+      end_pattern: '-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----'
+
+    # Generic rules go last: specific rules win when both match the same value.
+    - id: password-assignment
+      title: Hard-coded password
+      severity: high
+      pattern: '(?i)(?:password|passwd|pwd)\w{0,30}["'']?\s{0,5}[:=]\s{0,5}["''](?P<secret>[^"''\s]{6,200})["'']'
+
+    - id: password-env-assignment
+      title: Hard-coded password in env file
+      severity: high
+      languages: [dotenv]
+      pattern: '^\s{0,10}(?:export\s{1,5})?[A-Za-z0-9_]{0,40}(?i:pass(?:word|wd)?)[A-Za-z0-9_]{0,40}\s{0,5}=\s{0,5}(?P<secret>[^\s"''#]{6,200})\s{0,20}$'
+
+    - id: generic-secret-assignment
+      title: Hard-coded secret or API key
+      severity: high
+      check_entropy: true
+      pattern: '(?i)(?:secret|token|api_?key|apikey|access_?key|auth_?key|client_?secret|private_?key)\w{0,30}["'']?\s{0,5}[:=]\s{0,5}["''](?P<secret>[^"''\s]{8,200})["'']'
+
+    # Unquoted values only in formats where that is normal (KEY=value, key: value);
+    # in source code an unquoted right-hand side is an expression, not a literal.
+    - id: generic-secret-unquoted
+      title: Hard-coded secret or API key
+      severity: high
+      check_entropy: true
+      languages: [dotenv, yaml, ini]
+      pattern: '(?i)^\s{0,10}(?:export\s{1,5})?[\w.-]{0,40}(?:secret|token|api_?key|apikey|access_?key|auth_?key|client_?secret|private_?key)[\w.-]{0,30}\s{0,5}[:=]\s{0,5}(?P<secret>[^"''\s#,;]{8,200})\s{0,20}(?:#.{0,200})?$'
+
+configs:
+  # Files checked by the config scanner (suffix match, case-insensitive) ...
+  file_extensions: [.env, .yaml, .yml, .json, .toml, .ini, .cfg, .conf]
+  # ... plus files whose name starts with one of these (.env, .env.production).
+  file_name_prefixes: [.env]
+
+  # key_pattern is searched in the dotted key path (e.g. "cors.allowed_origins");
+  # value_pattern must match the whole normalised value (quotes stripped).
+  rules:
+    - id: debug-enabled
+      title: Debug mode enabled
+      severity: medium
+      key_pattern: '(?i)(?:^|[._-])debug$'
+      value_pattern: '(?i)true|yes|on|1'
+      description: Debug mode exposes stack traces, internal state and sometimes interactive consoles to anyone who can trigger an error.
+      recommendation: Disable debug in every non-local environment and drive it from an environment variable that defaults to false.
+
+    - id: wildcard-bind
+      title: Service bound to all interfaces (0.0.0.0)
+      severity: medium
+      key_pattern: '(?i)(?:^|[._-])(?:host|bind|listen|address|addr|bind_address|listen_address)$'
+      value_pattern: '0\.0\.0\.0(?::\d{1,5})?'
+      description: Binding to 0.0.0.0 exposes the service on every network interface, including public ones.
+      recommendation: Bind to 127.0.0.1 or a specific internal interface, and expose the service through a reverse proxy or firewall rule.
+
+    - id: cors-wildcard
+      title: CORS allows any origin
+      severity: high
+      key_pattern: '(?i)cors|allow[_-]?origins?|access[_-]control[_-]allow[_-]origin|allowed[_-]?origins?'
+      value_pattern: '\*'
+      description: A wildcard CORS origin lets any website issue cross-origin requests to this API.
+      recommendation: Replace "*" with an explicit allow-list of trusted origins.
+
+    - id: allowed-hosts-wildcard
+      title: Host header allow-list is a wildcard
+      severity: medium
+      key_pattern: '(?i)(?:^|[._-])allowed[_-]?hosts$'
+      value_pattern: '\*'
+      description: Accepting any Host header enables host-header injection (poisoned password-reset links, cache poisoning).
+      recommendation: List the exact production hostnames.
+
+    - id: tls-verify-disabled
+      title: TLS/SSL certificate verification disabled
+      severity: high
+      key_pattern: '(?i)(?:^|[._-])(?:verify|ssl[_-]?verify|verify[_-]?ssl|tls[_-]?verify|verify[_-]?tls|ssl[_-]?verify[_-]?peer|rejectunauthorized|check[_-]?hostname)$'
+      value_pattern: '(?i)false|no|off|0'
+      description: Without certificate verification, traffic can be intercepted and modified by a man-in-the-middle.
+      recommendation: Keep verification on; if a private CA is used, configure its bundle instead of disabling checks.
+
+    - id: tls-insecure-skip-verify
+      title: TLS verification skipped (insecure_skip_verify)
+      severity: high
+      key_pattern: '(?i)(?:^|[._-])insecure[_-]?skip[_-]?(?:tls[_-]?)?verify$'
+      value_pattern: '(?i)true|yes|on|1'
+      description: Skipping TLS verification allows man-in-the-middle attacks.
+      recommendation: Remove insecure_skip_verify and trust the proper CA bundle.
+
+    - id: insecure-cookie
+      title: Session/CSRF cookie sent without Secure flag
+      severity: medium
+      key_pattern: '(?i)(?:session|csrf|auth)?[_-]?cookie[_-]?secure$|(?:^|[._-])secure[_-]?cookies?$'
+      value_pattern: '(?i)false|no|off|0'
+      description: Cookies without the Secure flag are sent over plain HTTP and can be stolen on the network.
+      recommendation: Set the Secure flag (and HttpOnly / SameSite) on session and CSRF cookies.
+
+    - id: cookie-httponly-disabled
+      title: Cookie readable by JavaScript (HttpOnly disabled)
+      severity: medium
+      key_pattern: '(?i)cookie[_-]?httponly$'
+      value_pattern: '(?i)false|no|off|0'
+      description: Without HttpOnly, any XSS can read the session cookie.
+      recommendation: Enable HttpOnly on session cookies.

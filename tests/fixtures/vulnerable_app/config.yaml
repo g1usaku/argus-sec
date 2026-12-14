@@ -1,4 +1,15 @@
+# Intentionally insecure configuration (synthetic values only).
 debug: true
+server:
+  host: 0.0.0.0
+  port: 8080
 allowed_hosts:
   - "*"
+cors:
+  allowed_origins: ["*"]
+http_client:
+  ssl_verify: false
 session_cookie_secure: false
+database:
+  user: app
+  password: "IBXuDL7DxtpYlS"

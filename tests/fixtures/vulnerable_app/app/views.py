@@ -1,7 +1,7 @@
 import sqlite3
 
-# Fake, deliberately hard-coded value for scanner tests (Stage 2).
-SECRET_KEY = "argus-fixture-fake-secret-do-not-use"
+# Synthetic, randomly generated value for scanner tests. Not a real credential.
+SECRET_KEY = "u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8dKLzd"
 
 
 def get_user(conn: sqlite3.Connection, user_id: str):

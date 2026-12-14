@@ -83,7 +83,13 @@ def test_extensions_are_normalised() -> None:
 def test_clean_app_collects_everything(clean_app: Path, limits: ScanLimits) -> None:
     result = collect_files(clean_app, limits)
     collected = {f.relative_path for f in result.files}
-    assert collected == {"README.md", "config.yaml", "app/__init__.py", "app/main.py"}
+    assert collected == {
+        "README.md",
+        "config.yaml",
+        "app/__init__.py",
+        "app/main.py",
+        "deploy/app.env",
+    }
     assert result.skipped == []
 
 
@@ -115,6 +121,7 @@ def test_file_item_metadata(clean_app: Path, limits: ScanLimits) -> None:
     assert main.language == "python"
     assert main.size_bytes == (clean_app / "app" / "main.py").stat().st_size
     assert items["config.yaml"].language == "yaml"
+    assert items["deploy/app.env"].language == "dotenv"
 
 
 def test_result_is_deterministic(vulnerable_app: Path, limits: ScanLimits) -> None:

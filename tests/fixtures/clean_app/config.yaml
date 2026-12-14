@@ -1,4 +1,14 @@
 debug: false
+server:
+  host: 127.0.0.1
+  port: 8080
 allowed_hosts:
   - app.example.com
+cors:
+  allowed_origins: ["https://app.example.com"]
+http_client:
+  ssl_verify: true
 session_cookie_secure: true
+database:
+  password: "${DB_PASSWORD}"
+api_key: "your_api_key_here"

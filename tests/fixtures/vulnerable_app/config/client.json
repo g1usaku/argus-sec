@@ -1,0 +1,9 @@
+{
+  "api": {
+    "baseUrl": "https://api.internal.local",
+    "rejectUnauthorized": false
+  },
+  "cors": {
+    "origin": "*"
+  }
+}

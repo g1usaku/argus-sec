@@ -147,6 +147,7 @@ class Finding(BaseModel):
     masked_secret: str | None = None
     verified: bool = False
     recommendation: str = ""
+    rule_id: str | None = None
 
     @model_validator(mode="after")
     def _check_line_range(self) -> Self:

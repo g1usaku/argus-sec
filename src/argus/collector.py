@@ -148,6 +148,8 @@ def detect_language(name: str, extension: str) -> str | None:
     lowered = name.lower()
     if lowered in LANGUAGE_BY_FILENAME:
         return LANGUAGE_BY_FILENAME[lowered]
+    if lowered.startswith(".env."):  # .env.local, .env.production, ...
+        return "dotenv"
     return LANGUAGE_BY_EXTENSION.get(extension)
 
 
