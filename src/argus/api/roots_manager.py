@@ -51,7 +51,18 @@ SOURCE_USER = "user"
 # Panel preferences that may be stored. Anything else is rejected by the API.
 DEFAULT_UI_SETTINGS: dict[str, Any] = {"last_browse_path": None, "show_hidden": False}
 # LLM switch from the panel: enabled None = follow ARGUS_API_ENABLE_LLM.
-DEFAULT_LLM_SETTINGS: dict[str, Any] = {"enabled": None, "api_key": None, "updated_at": None}
+# Only metadata about the API key lives here; the key itself is in the OS
+# keyring / DPAPI (see argus.api.secret_store), never in this JSON file.
+DEFAULT_LLM_SETTINGS: dict[str, Any] = {
+    "enabled": None,
+    "has_secret": False,
+    "secret_backend": None,
+    "key_hint": None,
+    "legacy_key_dropped": False,
+    "updated_at": None,
+}
+SECRET_BACKENDS = frozenset({"keyring", "dpapi"})
+KEY_HINT_PATTERN = re.compile(r"^…[\x21-\x7e]{4}$")
 MAX_API_KEY_CHARS = 512
 API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{20,%d}$" % MAX_API_KEY_CHARS)
 
@@ -175,14 +186,22 @@ class RootsManager:
         state["ui"] = _clean_ui_settings(ui)
         llm = data.get("llm") if isinstance(data.get("llm"), dict) else {}
         state["llm"] = clean_llm_settings(llm)
+        legacy = llm.get("api_key")  # plaintext key written by older versions
+        if isinstance(legacy, str) and API_KEY_PATTERN.match(legacy.strip()):
+            state["_legacy_api_key"] = legacy.strip()
+        elif legacy is not None:
+            state["_legacy_api_key"] = ""  # junk: drop it on the next write
         return state
 
     def _write(self, state: dict[str, Any]) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, tmp_name = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=self.state_dir)
         try:
+            # "_"-prefixed keys are in-memory only (e.g. a legacy plaintext key
+            # being migrated): they are never written back.
+            public = {k: v for k, v in state.items() if not k.startswith("_")}
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(state, handle, ensure_ascii=False, indent=2)
+                json.dump(public, handle, ensure_ascii=False, indent=2)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -288,8 +307,12 @@ class RootsManager:
 
     # ------------------------------------------------------------------ llm
     def llm_settings(self) -> dict[str, Any]:
-        """Raw LLM section, API key included: never send this to a client as is."""
+        """LLM switch and key metadata (never the key itself)."""
         return dict(self._read()["llm"])
+
+    def legacy_api_key(self) -> str | None:
+        """A plaintext key left by an older version (``""`` = unusable leftover), or ``None``."""
+        return self._read().get("_legacy_api_key")
 
     def update_llm_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -328,9 +351,13 @@ def clean_llm_settings(raw: dict[str, Any]) -> dict[str, Any]:
     clean = dict(DEFAULT_LLM_SETTINGS)
     if isinstance(raw.get("enabled"), bool):
         clean["enabled"] = raw["enabled"]
-    key = raw.get("api_key")
-    if isinstance(key, str) and API_KEY_PATTERN.match(key):
-        clean["api_key"] = key
+    backend = raw.get("secret_backend")
+    hint = raw.get("key_hint")
+    if raw.get("has_secret") is True and backend in SECRET_BACKENDS:
+        clean["has_secret"] = True
+        clean["secret_backend"] = backend
+        clean["key_hint"] = hint if isinstance(hint, str) and KEY_HINT_PATTERN.match(hint) else None
+    clean["legacy_key_dropped"] = raw.get("legacy_key_dropped") is True
     if isinstance(raw.get("updated_at"), str):
         clean["updated_at"] = raw["updated_at"]
     return clean

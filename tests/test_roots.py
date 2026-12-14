@@ -86,7 +86,8 @@ def test_clean_start_creates_empty_private_state(isolated_user_state: Path) -> N
         "version": 1,
         "allowed_roots": [],
         "ui": {"last_browse_path": None, "show_hidden": False},
-        "llm": {"enabled": None, "api_key": None, "updated_at": None},
+        "llm": {"enabled": None, "has_secret": False, "secret_backend": None, "key_hint": None,
+                "legacy_key_dropped": False, "updated_at": None},
     }
     if os.name != "nt":
         assert (manager.state_file.stat().st_mode & 0o777) == 0o600

@@ -85,3 +85,31 @@ async def _no_sleep(_: float) -> None:
 def make_client(provider: FakeProvider, **kwargs) -> LLMClient:
     kwargs.setdefault("sleep", _no_sleep)
     return LLMClient(provider, **kwargs)
+
+
+class FakeVaultBackend:
+    """Stands in for Windows Credential Manager / Keychain / Secret Service."""
+
+    priority = 5
+    name = "FakeVault"
+
+
+class FakeKeyring:
+    def __init__(self, backend: object | None = None) -> None:
+        self.vault: dict[tuple[str, str], str] = {}
+        self.backend = backend or FakeVaultBackend()
+        self.fail_on_set = False
+
+    def get_keyring(self) -> object:
+        return self.backend
+
+    def get_password(self, service: str, account: str) -> str | None:
+        return self.vault.get((service, account))
+
+    def set_password(self, service: str, account: str, value: str) -> None:
+        if self.fail_on_set:
+            raise RuntimeError("locked")
+        self.vault[(service, account)] = value
+
+    def delete_password(self, service: str, account: str) -> None:
+        del self.vault[(service, account)]

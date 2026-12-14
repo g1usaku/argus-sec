@@ -29,6 +29,9 @@ llm = [
 api = [
     "fastapi>=0.168",
     "uvicorn>=0.30",
+    # OS secret store for an API key typed into the web panel (Credential
+    # Manager / Keychain / Secret Service). Without it Windows falls back to DPAPI.
+    "keyring>=25",
 ]
 
 [project.scripts]

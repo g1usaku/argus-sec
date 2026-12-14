@@ -1,10 +1,15 @@
 // LLM mode switch: the checkbox turns Logic Auditor + Verifier on or off on the
 // server (PATCH /api/v1/llm) with no restart; the API key can be saved or
-// cleared here when the environment has none. The key is write-only: the
-// server answers with `has_api_key` and the last four characters, never the key.
+// cleared here when the environment has none. The server keeps it in the OS
+// secret store (Credential Manager / Keychain / Secret Service, or DPAPI), never
+// in state.json, and answers with `has_api_key` and the last four characters only.
 
 import { ApiError, fetchLlmStatus, updateLlm } from "./api.js";
 import { byId, setText } from "./dom.js";
+
+function savedKey(status) {
+  return status.key_source === "keyring" || status.key_source === "dpapi";
+}
 
 /** Pure: what the controls should show for a GET /api/v1/llm body (null = unreachable). */
 export function llmView(status, { busy = false } = {}) {
@@ -25,9 +30,17 @@ export function llmView(status, { busy = false } = {}) {
     hint.push("LLM-режим выключен. Поставьте галочку, чтобы включить: перезапуск сервера не нужен.");
   }
   if (status.provider_installed === false) hint.push('Для LLM нужен пакет anthropic: pip install -e ".[llm]".');
+  const secure = status.secure_storage === true;
+  if (!hasKey && !secure) {
+    hint.push("Защищённое хранилище ключей недоступно на этом компьютере: задайте ключ переменной окружения ANTHROPIC_API_KEY и перезапустите argus-api.");
+  }
+  if (status.legacy_key_dropped === true && !hasKey) {
+    hint.push("Старый ключ из state.json удалён, потому что его некуда безопасно перенести.");
+  }
   const hintText = typeof status.key_hint === "string" ? status.key_hint : "";
+  const label = typeof status.secure_storage_label === "string" ? status.secure_storage_label : "";
   let keyText = "";
-  if (status.key_source === "state") keyText = `Ключ API сохранён в вашем профиле (${hintText}).`;
+  if (savedKey(status)) keyText = `Ключ API сохранён в системном хранилище${label ? ` (${label})` : ""}: ${hintText}.`;
   else if (status.key_source === "env") keyText = `Ключ API берётся из окружения (${hintText}).`;
   return {
     checked: enabled,
@@ -35,8 +48,8 @@ export function llmView(status, { busy = false } = {}) {
     header: enabled ? "LLM: включен" : "LLM: выключен",
     warning: enabled,
     hint: hint.join(" "),
-    showKeyInput: !hasKey,
-    showClear: status.key_source === "state",
+    showKeyInput: !hasKey && secure,
+    showClear: savedKey(status),
     keyText,
   };
 }

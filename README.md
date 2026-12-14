@@ -61,7 +61,8 @@ built to run safely on an ordinary laptop.
 | `api/roots_manager.py` | Allowed roots: `ARGUS_API_ALLOWED_ROOTS` + the user's folders from `~/.argus/state.json` (atomic writes), system entry points (home, Desktop, Downloads, Documents, drives) |
 | `api/paths.py` | Shared path validation (`..`/symlink escapes, roots containment) for scans, browsing and roots |
 | `api/browse.py` | Live directory listing for the explorer (no cache) |
-| `api/llm.py` | LLM switch for the panel (`GET`/`PATCH /api/v1/llm`): live on/off and a locally saved API key |
+| `api/llm.py` | LLM switch for the panel (`GET`/`PATCH /api/v1/llm`): live on/off, API key save/clear, migration of old plaintext keys |
+| `api/secret_store.py` | API key storage: `keyring` (Credential Manager / Keychain / Secret Service), Windows DPAPI fallback, clear error otherwise |
 | `api/guards.py` | Shared guards for panel endpoints (UI enabled, loopback, `X-Argus-Client`, same origin) |
 | `api/folders.py` | Panel endpoints `/api/v1/roots`, `/api/v1/roots/suggestions`, `/api/v1/browse`, `/api/v1/settings` |
 | `web/` | Local web panel for `argus-api`: routes and static whitelist (`routes.py`), Host/loopback guards and CSP (`security.py`), plain HTML/CSS/ES modules (`static/`) |
@@ -155,7 +156,7 @@ argus-api
   and Verifier on or off for the next scans right away, no restart and no
   `ARGUS_API_ENABLE_LLM=1` needed. If no key is found in the environment
   (`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`), a password field lets you save
-  one to your profile (and clear it again).
+  one to the OS secret store (and clear it again).
 * **Status bar**: server availability, ARGUS version, whether LLM mode is allowed.
 * **Scan**: the folder picked in the explorer (or a pasted path), optionally enable LLM (only possible when the server sets
   `ARGUS_API_ENABLE_LLM=1`; costs tokens), press «Запустить скан». API errors
@@ -196,16 +197,22 @@ access. They are hidden from `/docs`:
 | `GET /api/v1/roots/suggestions` | home, Desktop, Downloads, Documents, drives, each with `granted` |
 | `GET /api/v1/browse[?path=...]` | no path: the roots; with path: `current_path`, `parent_path`, `breadcrumbs`, sorted `entries` (`name`, `path`, `modified_at`); `403` outside the roots |
 | `GET` / `PUT /api/v1/settings` | `last_browse_path`, `show_hidden` |
-| `GET /api/v1/llm` | `enabled`, `source` (`env` / `user`), `env_enabled`, `configured_provider`, `provider_installed`, `has_api_key`, `key_source` (`env` / `state`), `key_hint` (last 4 characters) |
+| `GET /api/v1/llm` | `enabled`, `source` (`env` / `user`), `env_enabled`, `configured_provider`, `provider_installed`, `has_api_key`, `key_source` (`env` / `keyring` / `dpapi`), `key_hint` (last 4 characters), `secure_storage`, `secure_storage_label`, `legacy_key_dropped` |
 | `PATCH /api/v1/llm` `{"enabled": true\|false\|null, "api_key": "..."\|null}` | switch LLM mode (`null` = follow `ARGUS_API_ENABLE_LLM`), save or clear the key |
 
 **LLM mode, effective rule** (checked on every scan): with the panel off
 (`ARGUS_API_ENABLE_UI=0`) only `ARGUS_API_ENABLE_LLM` counts, as before;
 otherwise the user's checkbox choice wins and, if they never touched it,
 `ARGUS_API_ENABLE_LLM` decides. A scan still has to ask for `"llm": true`. A key
-saved in the panel is stored in `~/.argus/state.json` (private file, outside
-the repository), takes precedence over the environment, and is never sent back:
-responses only say whether a key exists and show its last four characters.
+saved in the panel goes to the OS secret store via `keyring` (Windows Credential
+Manager, macOS Keychain, Secret Service on Linux; on Windows without `keyring`,
+DPAPI-encrypted `~/.argus/llm_key.dpapi`). `state.json` keeps only metadata
+(`has_secret`, `secret_backend`, last four characters). A plaintext key left in
+`state.json` by an earlier version is moved to the secret store on start and
+deleted from the file (if no secure store exists, it is deleted and the panel
+asks you to use `ANTHROPIC_API_KEY`). Where no secure store is available
+(headless containers, CI) saving a key returns `503` with that hint. The saved
+key takes precedence over the environment and is never sent back.
 
 | Variable | Default | Purpose |
 |---|---|---|

@@ -60,6 +60,8 @@ export function describeError(status, detail = null) {
     case 429:
       return "Сейчас выполняется другое сканирование. Дождитесь его окончания и повторите.";
     case 503:
+      if (text.includes("secure key storage")) return "На этом компьютере нет защищённого хранилища ключей (keyring). Задайте ключ переменной окружения ANTHROPIC_API_KEY.";
+      if (text.includes("keyring") || text.includes("DPAPI") || text.includes("encrypted key")) return "Системное хранилище ключей отказало. Разблокируйте его или задайте ANTHROPIC_API_KEY.";
       return "LLM-провайдер не настроен на сервере. Выключите LLM или настройте учётные данные.";
     case 500:
       if (text.includes("state file")) return "Не удалось сохранить настройки в ~/.argus/state.json. Проверьте права на домашнюю папку.";

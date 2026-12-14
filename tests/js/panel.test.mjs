@@ -258,10 +258,13 @@ test("updateLlm sends PATCH with the panel header", async () => {
   assert.equal(f.calls[0].init.headers["X-Argus-Client"], "panel");
   assert.deepEqual(JSON.parse(f.calls[0].init.body), { enabled: true });
   assert.match(describeError(422, [{ loc: ["body", "api_key"], msg: "Value error, api_key must be 20-512" }]), /Ключ API/);
+  assert.match(describeError(503, "secure key storage is unavailable on this machine (no system keyring); set ANTHROPIC_API_KEY"), /ANTHROPIC_API_KEY/);
+  assert.match(describeError(503, "the system keyring refused to store the key (KeyringLocked)"), /отказало/);
+  assert.match(describeError(503, "LLM provider is not configured on this server"), /LLM-провайдер/);
 });
 
 test("llmView: checkbox, header, hint and key block follow the server state", () => {
-  const off = llmView({ enabled: false, has_api_key: false, key_source: null, provider_installed: true });
+  const off = llmView({ enabled: false, has_api_key: false, key_source: null, provider_installed: true, secure_storage: true });
   assert.equal(off.checked, false);
   assert.equal(off.disabled, false);
   assert.equal(off.header, "LLM: выключен");
@@ -273,10 +276,18 @@ test("llmView: checkbox, header, hint and key block follow the server state", ()
   assert.equal(onNoKey.warning, true);
   assert.match(onNoKey.hint, /ключ API не найден/);
 
-  const saved = llmView({ enabled: true, has_api_key: true, key_source: "state", key_hint: "…WXYZ", provider_installed: false });
+  const saved = llmView({ enabled: true, has_api_key: true, key_source: "keyring", key_hint: "…WXYZ",
+    provider_installed: false, secure_storage: true, secure_storage_label: "Windows Credential Manager" });
   assert.equal(saved.showKeyInput, false);
   assert.equal(saved.showClear, true);
   assert.match(saved.keyText, /…WXYZ/);
+  assert.match(saved.keyText, /Credential Manager/);
+  assert.equal(llmView({ enabled: false, has_api_key: true, key_source: "dpapi", key_hint: "…1234" }).showClear, true);
+
+  const noStore = llmView({ enabled: false, has_api_key: false, key_source: null, secure_storage: false });
+  assert.equal(noStore.showKeyInput, false);
+  assert.match(noStore.hint, /ANTHROPIC_API_KEY/);
+  assert.match(llmView({ enabled: false, has_api_key: false, secure_storage: false, legacy_key_dropped: true }).hint, /Старый ключ/);
   assert.match(saved.hint, /pip install/);
 
   const env = llmView({ enabled: false, has_api_key: true, key_source: "env", key_hint: "…abcd" });
