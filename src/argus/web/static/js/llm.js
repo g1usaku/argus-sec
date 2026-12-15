@@ -6,6 +6,7 @@
 
 import { ApiError, fetchLlmStatus, updateLlm } from "./api.js";
 import { byId, setText } from "./dom.js";
+import { onLangChange, setI18n, t } from "./i18n.js";
 
 function savedKey(status) {
   return status.key_source === "keyring" || status.key_source === "dpapi";
@@ -15,37 +16,35 @@ function savedKey(status) {
 export function llmView(status, { busy = false } = {}) {
   if (!status || typeof status !== "object") {
     return {
-      checked: false, disabled: true, header: "LLM: выключен", warning: false,
-      hint: "Не удалось получить состояние LLM-режима.", showKeyInput: false, showClear: false, keyText: "",
+      checked: false, disabled: true, header: t("llm.headerOff"), warning: false,
+      hint: t("llm.unreachable"), showKeyInput: false, showClear: false, keyText: "",
     };
   }
   const enabled = status.enabled === true;
   const hasKey = status.has_api_key === true;
   const hint = [];
   if (enabled) {
-    hint.push(hasKey
-      ? "LLM-агенты включены. Снимите галочку, чтобы выключить."
-      : "LLM-режим включён, но ключ API не найден: укажите его ниже.");
+    hint.push(t(hasKey ? "llm.hintOnKey" : "llm.hintOnNoKey"));
   } else {
-    hint.push("LLM-режим выключен. Поставьте галочку, чтобы включить: перезапуск сервера не нужен.");
+    hint.push(t("llm.hintOff"));
   }
-  if (status.provider_installed === false) hint.push('Для LLM нужен пакет anthropic: pip install -e ".[llm]".');
+  if (status.provider_installed === false) hint.push(t("llm.hintProvider"));
   const secure = status.secure_storage === true;
   if (!hasKey && !secure) {
-    hint.push("Защищённое хранилище ключей недоступно на этом компьютере: задайте ключ переменной окружения ANTHROPIC_API_KEY и перезапустите argus-api.");
+    hint.push(t("llm.hintNoStore"));
   }
   if (status.legacy_key_dropped === true && !hasKey) {
-    hint.push("Старый ключ из state.json удалён, потому что его некуда безопасно перенести.");
+    hint.push(t("llm.hintLegacy"));
   }
   const hintText = typeof status.key_hint === "string" ? status.key_hint : "";
   const label = typeof status.secure_storage_label === "string" ? status.secure_storage_label : "";
   let keyText = "";
-  if (savedKey(status)) keyText = `Ключ API сохранён в системном хранилище${label ? ` (${label})` : ""}: ${hintText}.`;
-  else if (status.key_source === "env") keyText = `Ключ API берётся из окружения (${hintText}).`;
+  if (savedKey(status)) keyText = t("llm.keySaved", { label: label ? ` (${label})` : "", hint: hintText });
+  else if (status.key_source === "env") keyText = t("llm.keyEnv", { hint: hintText });
   return {
     checked: enabled,
     disabled: busy,
-    header: enabled ? "LLM: включен" : "LLM: выключен",
+    header: t(enabled ? "llm.headerOn" : "llm.headerOff"),
     warning: enabled,
     hint: hint.join(" "),
     showKeyInput: !hasKey && secure,
@@ -54,12 +53,12 @@ export function llmView(status, { busy = false } = {}) {
   };
 }
 
-const view = { status: null, busy: false, saving: false, onChange: () => {} };
+const view = { status: null, loaded: false, busy: false, saving: false, onChange: () => {} };
 
-function message(kind, text) {
+function message(kind, key, params = null) {
   const node = byId("llm-message");
   node.dataset.kind = kind;
-  setText(node, text);
+  setI18n(node, key, params);
 }
 
 function render() {
@@ -78,7 +77,7 @@ function render() {
   view.onChange(v.checked && view.status !== null);
 }
 
-async function apply(update, okText) {
+async function apply(update, okKey) {
   const previous = view.status;
   if (typeof update.enabled === "boolean" && previous) {
     view.status = { ...previous, enabled: update.enabled }; // keep the box as clicked while saving
@@ -87,10 +86,11 @@ async function apply(update, okText) {
   render();
   try {
     view.status = await updateLlm(update);
-    message("ok", okText);
+    message("ok", okKey);
   } catch (error) {
     view.status = previous;
-    message("error", error instanceof ApiError ? error.message : "Не удалось изменить LLM-режим.");
+    if (error instanceof ApiError) message("error", error.key, error.params);
+    else message("error", "llm.changeFailed");
   } finally {
     view.saving = false;
     render();
@@ -103,6 +103,7 @@ export async function loadLlm() {
   } catch {
     view.status = null;
   }
+  view.loaded = true;
   render();
 }
 
@@ -115,18 +116,18 @@ function saveKey() {
   const input = byId("llm-key");
   const key = input.value.trim();
   if (!key) {
-    message("error", "Вставьте ключ API.");
+    message("error", "llm.keyEmpty");
     return;
   }
   input.value = "";
-  apply({ api_key: key }, "Ключ сохранён в вашем профиле.");
+  apply({ api_key: key }, "llm.keySavedMsg");
 }
 
 export function initLlm({ onChange }) {
   view.onChange = onChange;
   byId("scan-llm").addEventListener("change", (event) => {
     const enabled = event.target.checked;
-    apply({ enabled }, enabled ? "LLM-агенты включены для следующих сканирований." : "LLM-агенты выключены.");
+    apply({ enabled }, enabled ? "llm.enabledMsg" : "llm.disabledMsg");
   });
   byId("llm-key-save").addEventListener("click", saveKey);
   byId("llm-key").addEventListener("keydown", (event) => {
@@ -135,6 +136,10 @@ export function initLlm({ onChange }) {
       saveKey();
     }
   });
-  byId("llm-key-clear").addEventListener("click", () => apply({ api_key: null }, "Сохранённый ключ удалён."));
+  byId("llm-key-clear").addEventListener("click", () => apply({ api_key: null }, "llm.keyCleared"));
+  // Header, hint and key status are built from the server state: rebuild them.
+  onLangChange(() => {
+    if (view.loaded) render();
+  });
   // The status itself is loaded by app.js right after /health answers.
 }

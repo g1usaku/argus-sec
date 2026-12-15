@@ -1,34 +1,27 @@
 // Pure data helpers shared by the summary and findings views (no DOM access).
 
+import { labelMap, t } from "./i18n.js";
+
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"];
-export const SEVERITY_LABELS = {
-  critical: "Critical",
-  high: "High",
-  medium: "Medium",
-  low: "Low",
-  info: "Info",
-};
+export const SEVERITY_LABELS = labelMap("sev", SEVERITIES);
 
 export const CATEGORIES = ["secret", "config", "logic"];
-export const CATEGORY_LABELS = {
-  secret: "Секреты",
-  config: "Конфигурации",
-  logic: "Логика",
-};
+export const CATEGORY_LABELS = labelMap("cat", CATEGORIES);
 
-export const SKIP_REASON_LABELS = {
-  ignored_dir: "игнорируемая папка",
-  ignored_extension: "игнорируемое расширение",
-  binary_file: "бинарный файл",
-  file_too_large: "превышен размер",
-  max_depth_exceeded: "превышена глубина",
-  max_files_exceeded: "превышен лимит файлов",
-  symlink: "символическая ссылка",
-  not_regular_file: "не обычный файл",
-  unreadable: "нет доступа",
-  excluded_pattern: "исключено фильтром",
-  max_total_bytes_exceeded: "превышен общий объём",
-};
+export const SKIP_REASONS = [
+  "ignored_dir",
+  "ignored_extension",
+  "binary_file",
+  "file_too_large",
+  "max_depth_exceeded",
+  "max_files_exceeded",
+  "symlink",
+  "not_regular_file",
+  "unreadable",
+  "excluded_pattern",
+  "max_total_bytes_exceeded",
+];
+export const SKIP_REASON_LABELS = labelMap("skip", SKIP_REASONS);
 
 export function toCount(value) {
   const n = Number(value);
@@ -51,7 +44,7 @@ export function normalizeFinding(raw) {
     id: str(f.id),
     severity: oneOf(f.severity, SEVERITIES, "info"),
     category: oneOf(f.category, CATEGORIES, "logic"),
-    title: str(f.title) || "Без названия",
+    title: str(f.title) || t("common.untitled"),
     description: str(f.description),
     filePath: str(f.file_path),
     lineStart,
@@ -111,6 +104,6 @@ export function skippedByReason(skippedFiles) {
     counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
   return [...counts.entries()]
-    .map(([reason, count]) => ({ reason, label: SKIP_REASON_LABELS[reason] ?? reason, count }))
+    .map(([reason, count]) => ({ reason, label: Object.hasOwn(SKIP_REASON_LABELS, reason) ? SKIP_REASON_LABELS[reason] : reason, count }))
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }

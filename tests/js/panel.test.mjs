@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { setLang } from "../../src/argus/web/static/js/i18n.js";
+
 import {
   ApiError,
   CLIENT_HEADERS,
@@ -38,6 +40,9 @@ import {
   skippedByReason,
   summaryModel,
 } from "../../src/argus/web/static/js/model.js";
+
+// These assertions check the Russian texts; i18n.test.mjs covers English and the switch.
+setLang("ru");
 
 const RAW = [
   { id: "a", severity: "high", category: "secret", title: "Token", file_path: "app/x.py",
