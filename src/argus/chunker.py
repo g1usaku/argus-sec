@@ -168,6 +168,11 @@ def chunk_file(
     return chunks
 
 
+def chunk_chars(chunks: Iterable[CodeChunk]) -> int:
+    """Characters of code in ``chunks`` (what the LLM budget counts)."""
+    return sum(len("\n".join(c.lines)) for c in chunks)
+
+
 def chunk_files(
     files: Iterable[FileItem],
     limits: ScanLimits,
@@ -175,10 +180,23 @@ def chunk_files(
     *,
     overlap_lines: int = DEFAULT_OVERLAP_LINES,
 ) -> list[CodeChunk]:
-    """Chunks for all files, capped at ``limits.max_llm_chunks`` (token budget)."""
+    """Chunks for all files, capped at ``limits.max_llm_chunks`` chunks and
+    ``limits.max_llm_context_chars`` characters in total (token budget)."""
     chunks: list[CodeChunk] = []
+    used = 0
     for item in files:
-        chunks.extend(chunk_file(item, limits, rules, overlap_lines=overlap_lines))
-        if len(chunks) >= limits.max_llm_chunks:
-            return chunks[: limits.max_llm_chunks]
+        for chunk in chunk_file(item, limits, rules, overlap_lines=overlap_lines):
+            size = len("\n".join(chunk.lines))
+            if len(chunks) >= limits.max_llm_chunks or used + size > limits.max_llm_context_chars:
+                return chunks
+            chunks.append(chunk)
+            used += size
     return chunks
+
+
+def context_limit_reached(chunks: list[CodeChunk], limits: ScanLimits) -> bool:
+    """Heuristic flag for reports: the budget is (almost) spent."""
+    return (
+        len(chunks) >= limits.max_llm_chunks
+        or chunk_chars(chunks) + limits.max_chunk_chars > limits.max_llm_context_chars
+    )

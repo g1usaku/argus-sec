@@ -65,6 +65,17 @@ built to run safely on an ordinary laptop.
 | `api/secret_store.py` | API key storage: `keyring` (Credential Manager / Keychain / Secret Service), Windows DPAPI fallback, clear error otherwise |
 | `api/guards.py` | Shared guards for panel endpoints (UI enabled, loopback, `X-Argus-Client`, same origin) |
 | `api/folders.py` | Panel endpoints `/api/v1/roots`, `/api/v1/roots/suggestions`, `/api/v1/browse`, `/api/v1/settings` |
+| `scan_warnings.py` | `ScanWarning`s built from report stats when limits cut a run short (API `warnings`, CLI stderr, panel) |
+| `profile.py` | Per-user profile directory (`ARGUS_STATE_DIR` or `~/.argus`) |
+| `redblue/schemas.py` | Contracts: `AttackHypothesis`, `PatchProposal`, `AuditVerdict`, `AgentRunReport` |
+| `redblue/red.py` | Red Agent: hypotheses from scanner findings, code heuristics (SQLi, shell, eval, yaml.load, pickle, TLS off, weak hash, role truthiness) and optional LLM auditor |
+| `redblue/blue.py` | Blue Agent: minimal template patches (optional LLM edits, constrained to a few lines) as masked diffs |
+| `redblue/analyst.py` | Analyst: verdict per hypothesis (memory, test/mock context, optional LLM check, confidence) and patch assessment |
+| `redblue/memory.py` | `experience.db` (SQLite) in the user profile: user verdicts, analyst history, patch outcomes; no code, no secrets |
+| `redblue/pipeline.py` | `run_agents`: collect -> scanners -> Red -> Blue -> Analyst, secret check on the result |
+| `patches/` | Masked unified diffs, line edits with rebase, `PatchService` (preview / apply / revert with path re-validation, backups, atomic writes) |
+| `integrations/shannon.py` | Optional SHANNON adapter: status, manual local-only runs, never installs or auto-starts |
+| `api/agents.py`, `api/shannon.py` | Panel endpoints for agents, patches, experience and SHANNON |
 | `web/` | Local web panel for `argus-api`: routes and static whitelist (`routes.py`), Host/loopback guards and CSP (`security.py`), plain HTML/CSS/ES modules (`static/`) |
 
 ## Quick start
@@ -220,6 +231,41 @@ key takes precedence over the environment and is never sent back.
 | `ARGUS_STATE_DIR` | `~/.argus` | where the per-user `state.json` is kept |
 | `ARGUS_API_TRUSTED_HOSTS` | *(empty)* | extra `Host` names to accept, comma-separated (`127.0.0.1`, `localhost`, `::1` and a specific `ARGUS_API_HOST` are always trusted; `*` disables the check) |
 
+## Red / Blue / Analyst and patches
+
+```bash
+argus agents path/to/repo --diffs          # hypotheses, verdicts, patch previews; never writes files
+argus scan path/to/repo --exclude "generated/**" --include "dist/config.js"
+```
+
+* **Red Agent** turns scanner findings, code heuristics and (with `--llm`) the Logic Auditor into
+  `AttackHypothesis` objects with a vector, CWE, masked evidence and confidence.
+* **Blue Agent** proposes a minimal `PatchProposal` (unified diff, what it protects, risks). Templates:
+  parameterised SQL, secret -> environment variable, `yaml.safe_load`, TLS verification on, debug off,
+  secure cookies, explicit admin role. LLM edits (optional) may only touch a few lines near the hypothesis
+  and always go to review.
+* **Analyst** gives an `AuditVerdict`: your earlier verdict from memory wins, test/fixture/mock/example files
+  are discounted, LLM mode adds an independent check, otherwise confidence decides. Patches are accepted
+  only if small, still parsing (Python), not LLM-written and the finding is confirmed.
+* **Experience memory** is `experience.db` in `ARGUS_STATE_DIR` (`~/.argus`): fingerprints (hash of vector,
+  rule, file type and the *masked* line), verdicts and patch outcomes. No code, paths or secrets.
+
+Panel/API: `POST /api/v1/agents/runs` returns previews only. `POST /api/v1/patches/{id}/apply`
+with `{"confirm": true}` writes one file after re-checking the folder against the live allowed roots,
+refusing `..`, absolute paths and any symlink on the way, comparing the file's SHA-256 with the preview
+(edits are re-applied if only other lines changed, otherwise 409), keeping a `0600` backup in
+`<profile>/patch_backups/` and replacing the file atomically. `.../revert` restores the backup. All of
+these need the panel (`ARGUS_API_ENABLE_UI=1`), a loopback client and the `X-Argus-Client` header.
+
+### Optional: SHANNON
+
+[SHANNON](https://github.com/KeygraphHQ/shannon) actively exploits a *running* web app. ARGUS never
+installs, clones, downloads (`npx`) or starts it. To allow manual runs, install it yourself and set
+`ARGUS_SHANNON_CMD=/absolute/path/to/shannon` and `ARGUS_SHANNON_ENABLE=1` (Docker must be on `PATH`).
+`GET /api/v1/integrations/shannon` explains what is missing; `POST .../runs` needs `confirm: true`, the
+acknowledgement phrase, a loopback URL (`localhost`, `127.0.0.1`, `[::1]`) and a repository inside the
+allowed roots. Without SHANNON everything else works unchanged.
+
 ## Keeping false positives down
 
 1. **Deterministic first.** Precise provider patterns run before generic ones; overlapping matches collapse into one finding.
@@ -241,6 +287,15 @@ Missing keys fall back to safe defaults; invalid or out-of-range values abort th
 | `max_concurrent_llm_requests` | 2 | LLM calls in flight |
 | `max_chunk_chars` | 4000 | characters per code chunk |
 | `max_llm_chunks` | 200 | chunks sent to the LLM per scan (token budget) |
+| `max_total_bytes` | 50 MB | total size of collected files per run |
+| `max_llm_context_chars` | 400000 | characters of masked code sent to the LLM per run |
+| `exclude_globs` / `include_globs` | `*.egg-info` / none | extra exclusions; exceptions that win over name/extension/pattern filters (never over size, binary, symlink or count limits) |
+
+Ignored by default: `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `dist`, `build`, tool caches
+(`.cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, ...), binaries, archives, images and media.
+Requests can add `"filters": {"exclude": [...], "include": [...]}` and tighten any limit. When limits cut
+a run short, `POST /scans` adds a `warnings` list (only then), the CLI prints them to stderr and the panel
+shows them above the summary.
 
 The collector never follows symlinks, opens only regular files, and reads at most
 8 KB per file to detect binaries. Lines longer than 1000 characters are not

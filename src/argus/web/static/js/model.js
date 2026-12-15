@@ -26,6 +26,8 @@ export const SKIP_REASON_LABELS = {
   symlink: "символическая ссылка",
   not_regular_file: "не обычный файл",
   unreadable: "нет доступа",
+  excluded_pattern: "исключено фильтром",
+  max_total_bytes_exceeded: "превышен общий объём",
 };
 
 export function toCount(value) {

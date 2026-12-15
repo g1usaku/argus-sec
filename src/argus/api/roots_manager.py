@@ -36,10 +36,10 @@ from pathlib import Path
 from typing import Any
 
 from argus.api.paths import ApiError, is_within, resolve_existing_dir
+from argus.profile import STATE_DIR_ENV, default_state_dir  # noqa: F401 - re-exported
 
 logger = logging.getLogger("argus.api.roots")
 
-STATE_DIR_ENV = "ARGUS_STATE_DIR"
 STATE_FILE_NAME = "state.json"
 STATE_VERSION = 1
 MAX_USER_ROOTS = 64
@@ -65,13 +65,6 @@ SECRET_BACKENDS = frozenset({"keyring", "dpapi"})
 KEY_HINT_PATTERN = re.compile(r"^…[\x21-\x7e]{4}$")
 MAX_API_KEY_CHARS = 512
 API_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{20,%d}$" % MAX_API_KEY_CHARS)
-
-
-def default_state_dir() -> Path:
-    override = os.environ.get(STATE_DIR_ENV, "").strip()
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".argus"
 
 
 def _now() -> str:

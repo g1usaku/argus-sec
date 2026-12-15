@@ -22,7 +22,7 @@ from argus.agents.client import (
     LLMTransientError,
 )
 from argus.agents.verifier import Verifier
-from argus.chunker import chunk_files
+from argus.chunker import chunk_chars, chunk_files, context_limit_reached
 from argus.deterministic.rules import RulesConfig
 from argus.models import FileItem, Finding, ScanLimits
 
@@ -62,6 +62,8 @@ async def run_llm_agents(
     stats = {
         "llm_chunks": len(chunks),
         "llm_chunk_limit_reached": int(len(chunks) >= limits.max_llm_chunks),
+        "llm_context_chars": chunk_chars(chunks),
+        "llm_context_limit_reached": int(context_limit_reached(chunks, limits)),
         "llm_chunks_audited": audit.chunks_audited,
         "llm_candidates": len(audit.findings),
         "llm_candidates_dropped": audit.dropped_candidates,

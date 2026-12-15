@@ -49,15 +49,20 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from argus import __version__
+from argus.api.agents import mount_agent_api
 from argus.api.folders import mount_folder_api
+from argus.api.shannon import mount_shannon_api
+from argus.integrations.shannon import ShannonAdapter
 from argus.api.guards import make_guards
 from argus.api.llm import LlmController, mount_llm_api
 from argus.api.paths import MAX_PATH_CHARS, ApiError, resolve_target
+from argus.api.scan_options import LimitOverrides, ScanFilters, apply_filters, apply_overrides
 from argus.api.roots_manager import RootsManager, default_state_dir
 from argus.agents.client import LLMClient, LLMConfigError
 from argus.collector import LimitsConfigError, load_limits
 from argus.deterministic.rules import RulesConfig, RulesConfigError, load_rules
 from argus.models import ScanLimits, Severity
+from argus.scan_warnings import ScanWarning, build_warnings
 from argus.pipeline import run_scan
 from argus.reporter import ReportSanitizationError, max_severity, render_json, render_markdown
 from argus.web import DEFAULT_TRUSTED_HOSTS, PanelSettings, install_host_guard, mount_panel
@@ -78,17 +83,6 @@ __all__ = [
 # --------------------------------------------------------------------------- #
 # Request / response models
 # --------------------------------------------------------------------------- #
-class LimitOverrides(BaseModel):
-    """Per-request limits. Each value must be <= the server's own limit."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_files: int | None = Field(default=None, gt=0)
-    max_file_bytes: int | None = Field(default=None, gt=0)
-    max_depth: int | None = Field(default=None, ge=0)
-    max_llm_chunks: int | None = Field(default=None, gt=0)
-
-
 class ScanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -96,6 +90,7 @@ class ScanRequest(BaseModel):
     format: Literal["json", "markdown", "both"] = "json"
     llm: bool = False
     limits: LimitOverrides | None = None
+    filters: ScanFilters | None = None
 
     @field_validator("path")
     @classmethod
@@ -120,6 +115,7 @@ class ScanSummary(BaseModel):
 
 class ScanResponse(BaseModel):
     summary: ScanSummary
+    warnings: list[ScanWarning] = Field(default_factory=list)
     report: dict[str, Any] | None = None
     markdown: str | None = None
 
@@ -174,16 +170,6 @@ def _env_path(name: str) -> Path | None:
     return Path(value) if value else None
 
 
-def apply_overrides(base: ScanLimits, overrides: LimitOverrides | None) -> ScanLimits:
-    if overrides is None:
-        return base
-    updates = overrides.model_dump(exclude_none=True)
-    for name, value in updates.items():
-        if value > getattr(base, name):
-            raise ApiError(400, f"limits.{name} may not exceed the server limit ({getattr(base, name)})")
-    return base.model_copy(update=updates)
-
-
 def summarize(stats: dict[str, int], llm_enabled: bool, worst: Severity | None) -> ScanSummary:
     return ScanSummary(
         files_collected=stats.get("collected_files", 0),
@@ -210,6 +196,7 @@ def create_app(
     settings: ApiSettings | None = None,
     *,
     llm_factory: Callable[[ScanLimits], LLMClient] | None = None,
+    shannon_adapter: ShannonAdapter | None = None,
 ) -> FastAPI:
     settings = settings or ApiSettings.from_env()
     scan_slots = threading.BoundedSemaphore(max(1, settings.max_concurrent_scans))
@@ -262,7 +249,7 @@ def create_app(
             raise ApiError(403, "LLM mode is disabled on this server (set ARGUS_API_ENABLE_LLM=1 or enable it in the web panel)")
         # Same live root list as the panel: folders allowed a second ago count.
         target = resolve_target(request.path, roots.effective_roots())
-        limits = apply_overrides(base_limits, request.limits)
+        limits = apply_filters(apply_overrides(base_limits, request.limits), request.filters)
 
         if not scan_slots.acquire(blocking=False):
             raise ApiError(429, "another scan is running; retry later")
@@ -283,6 +270,10 @@ def create_app(
                 response = ScanResponse(
                     summary=summarize(report.stats, llm is not None, max_severity(report))
                 )
+                # Additive field: present only when limits made the result incomplete.
+                warnings = [w for w in build_warnings(report.stats, limits) if w.level == "warning"]
+                if warnings:
+                    response.warnings = warnings
                 if request.format in ("json", "both"):
                     response.report = json.loads(render_json(report, rules))
                 if request.format in ("markdown", "both"):
@@ -293,9 +284,26 @@ def create_app(
         finally:
             scan_slots.release()
 
+    panel_guards = make_guards(ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts)
     mount_folder_api(app, roots, ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts)
-    mount_llm_api(app, llm_mode, make_guards(ui_enabled=settings.ui_enabled, trusted_hosts=settings.trusted_hosts))
+    mount_llm_api(app, llm_mode, panel_guards)
+    memory, patches = mount_agent_api(
+        app,
+        roots=roots,
+        guards=panel_guards,
+        base_limits=base_limits,
+        rules=rules,
+        scan_slots=scan_slots,
+        llm_enabled=llm_mode.enabled,
+        make_llm=make_llm,
+    )
+    # Optional and inert: only reads ARGUS_SHANNON_* settings, never installs or starts anything.
+    shannon = shannon_adapter or ShannonAdapter.from_env(roots.state_dir)
+    mount_shannon_api(app, shannon, roots, panel_guards)
     app.state.roots_manager = roots
+    app.state.experience = memory
+    app.state.patches = patches
+    app.state.shannon = shannon
     if settings.ui_enabled:
         mount_panel(
             app,
