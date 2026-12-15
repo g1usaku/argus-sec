@@ -87,6 +87,107 @@ pytest                           # offline: no API key, no network
 ```
 
 Optional extras: `.[llm]` for the Claude-backed agents, `.[api]` for the HTTP server.
+To run the web UI, follow [Running the web UI](#running-the-web-ui) below.
+
+## Running the web UI
+
+Step by step, from a fresh clone (or an unpacked ZIP) to a scan in the browser.
+You need Python 3.11 or newer.
+
+### 1. Create a virtual environment and install
+
+**Windows (PowerShell)**, from the project folder:
+
+```powershell
+py -3 -m venv .venv                  # or: python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+# If activation is blocked ("running scripts is disabled"), allow it for this window only:
+#   Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+python -m pip install --upgrade pip
+pip install -e ".[api]"              # web UI + HTTP API
+# Optional, to use the LLM agents (Logic Auditor / Verifier) as well:
+pip install -e ".[api,llm]"
+```
+
+**macOS / Linux**:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[api]"              # web UI + HTTP API
+# Optional, to use the LLM agents (Logic Auditor / Verifier) as well:
+pip install -e ".[api,llm]"
+```
+
+`.[api]` brings FastAPI, Uvicorn and `keyring`; `.[llm]` adds the Anthropic SDK. The
+deterministic scan, the Red / Blue / Analyst agents and patch previews work without `.[llm]`.
+
+### 2. Set the environment variables and start the server
+
+**Windows (PowerShell)**:
+
+```powershell
+$env:ARGUS_API_ENABLE_UI = "1"
+$env:ARGUS_API_ALLOWED_ROOTS = "C:\Users\$env:USERNAME"
+argus-api
+```
+
+**macOS / Linux**:
+
+```bash
+export ARGUS_API_ENABLE_UI="1"
+export ARGUS_API_ALLOWED_ROOTS="$HOME"
+argus-api
+```
+
+`argus-api` prints `argus-api: web panel at http://127.0.0.1:8000/ui/ (local access only)`
+and keeps running in that window; stop it with `Ctrl+C`. The variables apply to that
+terminal session only, so set them again in a new window.
+
+What the variables do (as implemented in `src/argus/api/__init__.py`):
+
+| Variable | Default | Notes |
+|---|---|---|
+| `ARGUS_API_ENABLE_UI` | `1` | The panel is already on by default; setting `"1"` just makes it explicit. `0` serves the API only. |
+| `ARGUS_API_ALLOWED_ROOTS` | the folder you started `argus-api` from | Folders the server may scan. Several are separated by `;` on Windows and `:` on macOS/Linux. Optional: you can also allow folders later in the panel itself, and both lists are merged. |
+| `ARGUS_API_PORT` | `8000` | Change it if port 8000 is busy, then open that port instead. |
+| `ARGUS_API_HOST` | `127.0.0.1` | Keep the loopback default; the panel answers local clients only. |
+| `ARGUS_API_ENABLE_LLM` | `0` | Server-side default for LLM mode; the panel's LLM checkbox overrides it (see below). |
+
+### 3. Use the panel
+
+1. **Open** <http://127.0.0.1:8000/ui/> in your browser. The status bar shows whether the
+   server is up and its version.
+2. **Choose the language**: the `EN | RU` pill in the top-right corner switches the whole
+   interface between English and Russian instantly, without a reload. English is the
+   default; the choice is saved in the browser's `localStorage` under `argus_lang`, so the
+   panel opens in the same language next time.
+3. **Authorize a folder**: under *Folders to scan*, folders from `ARGUS_API_ALLOWED_ROOTS`
+   are already listed (marked *server*). To add another one, press *+ Allow access to a
+   folder* and pick the home folder, Desktop, Downloads, Documents or a drive, or type a
+   path and press *Allow access*. ARGUS can open and scan only these folders and their
+   subfolders; your list is saved in `~/.argus/state.json`, not in the repository.
+4. **Pick the target**: browse in the explorer (breadcrumbs, *↑ Up*, name filter,
+   *Hidden folders*, *⟳ Refresh list*) and press *Scan this folder*, or *Select and scan*
+   on a row. You can also paste a path into *Folder path on this computer*; it must be
+   inside an allowed folder, otherwise the scan is refused with `403`.
+5. **Run a scan**: optionally adjust *Filters and exclusions* (*Also exclude* /
+   *Scan anyway*), tick *Use LLM agents (Logic Auditor and Verifier)* if you installed
+   `.[llm]` and have a key (`ANTHROPIC_API_KEY` in the environment, or saved in the panel),
+   then press *Run scan*. Review the summary and the findings (filter by severity,
+   category or text) and export the report as JSON or Markdown.
+6. **Review diffs and patches**: in the *Red / Blue / Analyst* section press *Run agents*.
+   Each hypothesis shows the Analyst's verdict and, where possible, Blue's patch as a
+   unified diff. Nothing is written to disk at this stage. Mark findings as *This is a
+   real issue* or *False positive* to teach the experience memory.
+7. **Apply or roll back**: press *Apply patch* and confirm to change that one file;
+   ARGUS re-checks the path, verifies the file has not changed underneath, and keeps a
+   backup in `~/.argus/patch_backups/`. *Revert* restores the original from that backup.
+
+Troubleshooting: *Server is unreachable* means `argus-api` is not running (or runs on
+another port); `403` on a scan means the folder is outside the allowed roots, so allow it
+under *Folders to scan*; `429` means another scan is still running.
 
 ## CLI
 
