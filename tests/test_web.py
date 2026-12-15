@@ -312,7 +312,7 @@ NODE = shutil.which("node")
 @pytest.mark.skipif(NODE is None, reason="Node.js is not installed")
 def test_js_unit_tests() -> None:
     proc = subprocess.run(
-        [NODE, "--test", str(JS_TESTS / "panel.test.mjs"), str(JS_TESTS / "agents.test.mjs")],
+        [NODE, "--test", str(JS_TESTS / "panel.test.mjs"), str(JS_TESTS / "agents.test.mjs"), str(JS_TESTS / "i18n.test.mjs")],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -384,6 +384,21 @@ def test_panel_in_browser(
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
 
+    # EN / RU switch: English by default, live switch, remembered in localStorage.
+    assert out["defaultLang"] == "en" and out["statusTextEn"] == "Server is up" and out["scanTitleEn"] == "Run a scan"
+    assert out["storedLangBefore"] is None
+    assert out["langRu"] == "ru" and out["storedLang"] == "ru" and out["ruPressed"] == "true"
+    assert out["scanTitleRu"] == "Запуск проверки" and out["titleRu"] == "ARGUS — локальная панель"
+    assert out["placeholderRu"] == "например, settings.py или debug"
+    en = out["en"]
+    assert en["noReload"] is True and en["cards"] == 14 and en["pathKept"].endswith("vulnerable_app")
+    assert en["message"] == "Done: 14 findings." and en["meta"].startswith("Target: ")
+    assert en["totalLabel"] == "Total" and en["chips"] == ["Critical", "High", "Medium", "Low", "Info"]
+    assert en["count"] == "Showing 14 of 14." and en["verified"].startswith("Verified: ")
+    assert en["runButton"] == "Run scan" and en["llmHeader"] == "LLM: off"
+    assert en["footer"].startswith("The panel works locally only")
+    assert out["messageBackRu"] == "Готово: найдено 14."
+    assert out["langAfterReload"] == "ru"
     assert out["statusText"] == "Сервер доступен" and out["version"].startswith("версия")
     # LLM is off by default but switchable from the panel (no restart, no env var).
     assert out["llmDisabled"] is False and out["llmChecked"] is False
@@ -442,6 +457,8 @@ def test_folder_explorer_in_browser(
     assert out["stateFile"] == str(isolated_user_state / "state.json")
     assert "Доступ разрешён" in out["accessMessage"] and out["bannerHiddenAfterGrant"] is True
     assert out["rootSources"] == ["сервер", "вы"]
+    assert out["rootSourcesEn"] == ["server", "you"] and out["workspaceRowsEn"] == out["workspaceRows"]
+    assert out["explorerStatusEn"].startswith("1 folder")
     assert out["workspaceRows"] == ["projects"]
     assert out["crumbs"] == ["Все папки", "workspace", "projects"]
     assert out["projectRowsBefore"] == ["my-app", "old-tool"]

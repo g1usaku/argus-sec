@@ -1,44 +1,32 @@
 // Pure helpers for the Red -> Blue -> Analyst view (no DOM access).
 
+import { labelMap, t } from "./i18n.js";
 import { SEVERITIES } from "./model.js";
 
-export const VERDICT_LABELS = {
-  confirmed: "подтверждено",
-  false_positive: "ложное срабатывание",
-  needs_review: "нужна проверка",
-};
+export const VERDICT_LABELS = labelMap("verdict", ["confirmed", "false_positive", "needs_review"]);
 
-export const ASSESSMENT_LABELS = {
-  accept: "патч можно применять",
-  needs_review: "патч требует ревью",
-  reject: "патч отклонён",
-  no_patch: "нет безопасного шаблона патча",
-};
+export const ASSESSMENT_LABELS = labelMap("assess", ["accept", "needs_review", "reject", "no_patch"]);
 
-export const VECTOR_LABELS = {
-  sql_injection: "SQL-инъекция",
-  command_injection: "инъекция команд",
-  code_injection: "выполнение кода",
-  insecure_deserialization: "небезопасная десериализация",
-  broken_access_control: "контроль доступа",
-  tls_verification_disabled: "TLS без проверки",
-  debug_enabled: "режим отладки",
-  hardcoded_secret: "секрет в коде",
-  insecure_config: "небезопасная конфигурация",
-  weak_crypto: "слабая криптография",
-  logic_flaw: "логическая ошибка",
-};
+export const VECTORS = [
+  "sql_injection",
+  "command_injection",
+  "code_injection",
+  "insecure_deserialization",
+  "broken_access_control",
+  "tls_verification_disabled",
+  "debug_enabled",
+  "hardcoded_secret",
+  "insecure_config",
+  "weak_crypto",
+  "logic_flaw",
+];
+export const VECTOR_LABELS = labelMap("vector", VECTORS);
 
-export const SOURCE_LABELS = {
-  scanner: "сканер",
-  "red-heuristic": "Red: эвристика",
-  "red-llm": "Red: LLM",
-  "blue-template": "Blue: шаблон",
-  "blue-llm": "Blue: LLM",
-};
+export const SOURCE_LABELS = labelMap("source", ["scanner", "red-heuristic", "red-llm", "blue-template", "blue-llm"]);
 
 const str = (v) => (typeof v === "string" ? v : "");
 const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+const label = (labels, key) => (Object.hasOwn(labels, key) ? labels[key] : "");
 const oneOf = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
 
 /** Join hypotheses with their verdicts and patches; unknown values fall back to safe ones. */
@@ -55,15 +43,17 @@ export function agentItems(report) {
       id: str(h.id),
       fingerprint: str(h.fingerprint),
       vector: str(h.vector),
-      vectorLabel: VECTOR_LABELS[h.vector] ?? "риск",
-      title: str(h.title) || "Без названия",
+      vectorKey: VECTORS.includes(h.vector) ? `vector.${h.vector}` : "vector.unknown",
+      vectorLabel: VECTORS.includes(h.vector) ? VECTOR_LABELS[h.vector] : t("vector.unknown"),
+      title: str(h.title),
       description: str(h.description),
       filePath: str(h.file_path),
       line: Number.isInteger(h.line_start) && h.line_start > 0 ? h.line_start : 1,
       evidence: str(h.evidence),
       severity: oneOf(h.severity, SEVERITIES, "info"),
       cwe: str(h.cwe),
-      source: SOURCE_LABELS[h.source] ?? "",
+      sourceKey: Object.hasOwn(SOURCE_LABELS, h.source) ? `source.${h.source}` : "",
+      source: label(SOURCE_LABELS, h.source),
       verdict: oneOf(v.verdict, Object.keys(VERDICT_LABELS), "needs_review"),
       reasons: list(v.reasons),
       testContext: v.test_context === true,
@@ -76,7 +66,7 @@ export function agentItems(report) {
             diff: str(p.diff),
             description: str(p.description),
             risks: list(p.risks),
-            source: SOURCE_LABELS[p.source] ?? "",
+            source: label(SOURCE_LABELS, p.source),
             linesChanged: Number.isInteger(p.lines_changed) ? p.lines_changed : 0,
           }
         : null,
@@ -102,10 +92,15 @@ export function warningTexts(warnings) {
     .map((w) => w.message);
 }
 
-/** Text for the SHANNON status line. */
+/** Dictionary key for the SHANNON status line. */
+export function shannonKey(status) {
+  if (!status || typeof status !== "object") return "shannon.unknown";
+  if (status.run_enabled) return "shannon.run";
+  if (status.configured) return "shannon.configured";
+  return "shannon.none";
+}
+
+/** Text for the SHANNON status line in the current language. */
 export function shannonText(status) {
-  if (!status || typeof status !== "object") return "SHANNON: статус неизвестен.";
-  if (status.run_enabled) return "SHANNON: доступен для ручного запуска против локальных тестовых целей.";
-  if (status.configured) return "SHANNON: найден, но запуск выключен или нет Docker. Базовый ARGUS работает как обычно.";
-  return "SHANNON: не настроен (необязательно). Базовый ARGUS и агенты работают без него.";
+  return t(shannonKey(status));
 }

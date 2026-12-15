@@ -19,6 +19,20 @@ async function main() {
 
     await page.goto(`${baseUrl}/`);
     await page.waitForFunction(() => document.getElementById("status-dot").dataset.state === "online");
+
+    // Language: English by default; RU switches the page live (no reload) and is remembered.
+    out.defaultLang = await page.evaluate(() => document.documentElement.lang);
+    out.statusTextEn = await page.textContent("#status-text");
+    out.scanTitleEn = await page.textContent("#scan-title");
+    out.storedLangBefore = await page.evaluate(() => localStorage.getItem("argus_lang"));
+    await page.evaluate(() => { window.__noReload = 1; });
+    await page.click("#lang-ru");
+    out.langRu = await page.evaluate(() => document.documentElement.lang);
+    out.storedLang = await page.evaluate(() => localStorage.getItem("argus_lang"));
+    out.scanTitleRu = await page.textContent("#scan-title");
+    out.placeholderRu = await page.getAttribute("#filter-query", "placeholder");
+    out.ruPressed = await page.getAttribute("#lang-ru", "aria-pressed");
+    out.titleRu = await page.title();
     out.statusText = await page.textContent("#status-text");
     out.version = await page.textContent("#status-version");
     await page.waitForFunction(() => document.getElementById("status-llm").textContent !== "");
@@ -45,6 +59,26 @@ async function main() {
       && document.getElementById("results-meta").textContent.includes("vulnerable_app"));
     out.vulnCards = await page.locator(".finding").count();
     out.message = await page.textContent("#scan-message");
+
+    // Switch to English with results on screen: everything is re-translated in place.
+    await page.click("#lang-en");
+    out.en = {
+      message: await page.textContent("#scan-message"),
+      meta: await page.textContent("#results-meta"),
+      totalLabel: await page.textContent(".card-total .card-label"),
+      chips: await page.$$eval("#filter-severity label span", (els) => els.map((e) => e.textContent)),
+      count: await page.textContent("#findings-count"),
+      cards: await page.locator(".finding").count(),
+      verified: await page.textContent("#verified-text"),
+      runButton: await page.textContent("#scan-run"),
+      llmHeader: await page.textContent("#status-llm"),
+      footer: await page.textContent("footer"),
+      pathKept: await page.inputValue("#scan-path"),
+      noReload: await page.evaluate(() => window.__noReload === 1),
+      bodyHasCyrillic: /[А-Яа-яЁё]/.test((await page.textContent("body")).replace(/[^\S ]+/g, " ")),
+    };
+    await page.click("#lang-ru");
+    out.messageBackRu = await page.textContent("#scan-message");
     out.pageText = await page.textContent("body");
     await page.uncheck("#filter-category input[value=config]");
     out.afterCategoryFilter = await page.locator(".finding").count();
@@ -89,6 +123,7 @@ async function main() {
     out.scanMessageAfterEnter = await page.textContent("#scan-message");
     await page.reload();
     await page.waitForFunction(() => document.getElementById("status-llm").textContent === "LLM: включен");
+    out.langAfterReload = await page.evaluate(() => document.documentElement.lang);
     out.llmCheckedAfterReload = await page.isChecked("#scan-llm");
     await page.click("#llm-key-clear");
     await page.waitForSelector("#llm-key-block:not([hidden])");

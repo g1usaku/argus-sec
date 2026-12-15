@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>ARGUS — локальная панель</title>
+  <title>ARGUS — local panel</title>
   <link rel="stylesheet" href="/ui/assets/panel.css">
   <script type="module" src="/ui/assets/js/app.js"></script>
 </head>
@@ -12,118 +12,123 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-name">ARGUS</span>
-      <span class="brand-sub">сканер кода, секретов и конфигураций</span>
+      <span class="brand-sub" data-i18n="brand.sub">code, secrets and config scanner</span>
     </div>
-    <div class="status" id="server-status" role="status" aria-live="polite">
-      <span class="status-dot" id="status-dot" data-state="pending" aria-hidden="true"></span>
-      <span id="status-text">Проверяю сервер…</span>
-      <span class="status-item" id="status-version"></span>
-      <span class="status-item" id="status-llm"></span>
-      <button type="button" class="link-button" id="status-retry" hidden>Повторить</button>
+    <div class="topbar-right">
+      <div class="status" id="server-status" role="status" aria-live="polite">
+        <span class="status-dot" id="status-dot" data-state="pending" aria-hidden="true"></span>
+        <span id="status-text" data-i18n="status.checking">Checking server…</span>
+        <span class="status-item" id="status-version"></span>
+        <span class="status-item" id="status-llm"></span>
+        <button type="button" class="link-button" id="status-retry" data-i18n="status.retry" hidden>Retry</button>
+      </div>
+      <div class="lang-switch" id="lang-switch" role="group" aria-label="Interface language" data-i18n-aria-label="lang.group">
+        <button type="button" class="lang-option" id="lang-en" data-lang="en" lang="en" aria-pressed="true">EN</button>
+        <span class="lang-sep" aria-hidden="true">|</span>
+        <button type="button" class="lang-option" id="lang-ru" data-lang="ru" lang="ru" aria-pressed="false">RU</button>
+      </div>
     </div>
   </header>
 
   <main class="layout">
     <section class="panel" id="access" aria-labelledby="access-title">
       <div class="section-head">
-        <h2 id="access-title">Папки для проверки</h2>
-        <button type="button" id="access-open">+ Разрешить доступ к папке</button>
+        <h2 id="access-title" data-i18n="access.title">Folders to scan</h2>
+        <button type="button" id="access-open" data-i18n="access.open">+ Allow access to a folder</button>
       </div>
 
       <div class="access-banner" id="access-banner" role="region" aria-labelledby="access-banner-title" hidden>
         <div class="section-head">
-          <h3 id="access-banner-title">Разрешить доступ к папкам компьютера</h3>
-          <button type="button" class="link-button" id="access-close">Скрыть</button>
+          <h3 id="access-banner-title" data-i18n="access.bannerTitle">Allow access to folders on this computer</h3>
+          <button type="button" class="link-button" id="access-close" data-i18n="access.close">Hide</button>
         </div>
         <p class="hint">
-          ARGUS открывает и сканирует только те папки, к которым вы разрешили доступ.
-          Список хранится только на этом компьютере, в вашем профиле: <code id="state-file"></code>
+          <span data-i18n="access.hint">ARGUS opens and scans only the folders you allowed. The list is kept only on this computer, in your profile:</span>
+          <code id="state-file"></code>
         </p>
-        <div class="suggestions" id="suggestions" role="group" aria-label="Папки и диски этого компьютера"></div>
+        <div class="suggestions" id="suggestions" role="group" aria-label="Folders and drives of this computer" data-i18n-aria-label="access.suggestionsAria"></div>
         <form id="custom-root-form" class="custom-root" autocomplete="off" novalidate>
-          <label class="field-label" for="custom-root">Или укажите свою папку</label>
+          <label class="field-label" for="custom-root" data-i18n="access.customLabel">Or enter your own folder</label>
           <div class="inline-field">
-            <input id="custom-root" type="text" spellcheck="false" placeholder="C:\Users\Имя\Projects или /home/имя/code">
-            <button type="submit" class="primary" id="custom-root-add">Разрешить доступ</button>
+            <input id="custom-root" type="text" spellcheck="false" placeholder="C:\Users\Name\Projects or /home/name/code" data-i18n-placeholder="access.customPlaceholder">
+            <button type="submit" class="primary" id="custom-root-add" data-i18n="access.customAdd">Allow access</button>
           </div>
         </form>
       </div>
       <p class="scan-message" id="access-message" role="status" aria-live="polite"></p>
 
       <div class="hint" id="roots-hint">
-        <span id="roots-hint-text">Можно сканировать только папки внутри разрешённых каталогов.</span>
+        <span id="roots-hint-text" data-i18n="access.rootsHintDefault">Only folders inside the allowed directories can be scanned.</span>
         <ul class="roots" id="roots-list"></ul>
       </div>
 
       <div class="explorer" id="explorer" aria-busy="false">
         <div class="explorer-bar">
-          <button type="button" id="explorer-up" title="На уровень выше">↑ Наверх</button>
-          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Путь к папке"></nav>
-          <button type="button" id="explorer-refresh" title="Перечитать папку с диска">⟳ Обновить список</button>
+          <button type="button" id="explorer-up" title="One level up" data-i18n-title="explorer.upTitle" data-i18n="explorer.up">↑ Up</button>
+          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Folder path" data-i18n-aria-label="explorer.crumbsAria"></nav>
+          <button type="button" id="explorer-refresh" title="Re-read the folder from disk" data-i18n-title="explorer.refreshTitle" data-i18n="explorer.refresh">⟳ Refresh list</button>
         </div>
         <div class="explorer-tools">
           <label class="search">
-            <span class="visually-hidden">Фильтр по имени папки</span>
-            <input type="search" id="explorer-filter" placeholder="Фильтр по имени папки">
+            <span class="visually-hidden" data-i18n="explorer.filter">Filter by folder name</span>
+            <input type="search" id="explorer-filter" placeholder="Filter by folder name" data-i18n-placeholder="explorer.filter">
           </label>
           <label class="toggle small">
             <input type="checkbox" id="explorer-hidden">
-            <span>Скрытые папки</span>
+            <span data-i18n="explorer.hidden">Hidden folders</span>
           </label>
         </div>
         <div class="explorer-current">
-          <code id="explorer-current">Выберите разрешённую папку</code>
-          <button type="button" class="primary" id="explorer-scan" disabled>Сканировать эту папку</button>
+          <code id="explorer-current" data-i18n="explorer.pick">Pick an allowed folder</code>
+          <button type="button" class="primary" id="explorer-scan" data-i18n="explorer.scanThis" disabled>Scan this folder</button>
         </div>
         <p class="scan-message" id="explorer-message" role="status" aria-live="polite"></p>
-        <ul class="folder-list" id="explorer-list" aria-label="Вложенные папки"></ul>
+        <ul class="folder-list" id="explorer-list" aria-label="Subfolders" data-i18n-aria-label="explorer.listAria"></ul>
         <p class="meta" id="explorer-status" aria-live="polite"></p>
       </div>
     </section>
 
     <section class="panel" aria-labelledby="scan-title">
-      <h2 id="scan-title">Запуск проверки</h2>
+      <h2 id="scan-title" data-i18n="scan.title">Run a scan</h2>
       <form id="scan-form" class="scan-form" autocomplete="off" novalidate>
-        <label class="field-label" for="scan-path">Путь к папке на этом компьютере</label>
+        <label class="field-label" for="scan-path" data-i18n="scan.pathLabel">Folder path on this computer</label>
         <input id="scan-path" name="path" type="text" spellcheck="false" required
                placeholder="/home/user/code/my-repo" aria-describedby="path-hint">
-        <p class="hint" id="path-hint">Выберите папку в проводнике выше или вставьте путь вручную.</p>
+        <p class="hint" id="path-hint" data-i18n="scan.pathHint">Pick a folder in the explorer above or paste a path.</p>
 
         <details class="filters-box" id="scan-filters">
-          <summary>Фильтры и исключения</summary>
-          <p class="hint">По умолчанию пропускаются .git, .venv, venv, node_modules, __pycache__, dist, build, кэши, бинарные и медиафайлы. Шаблоны через запятую, путь от корня папки или имя.</p>
-          <label class="field-label" for="scan-exclude">Дополнительно исключить</label>
+          <summary data-i18n="scan.filters">Filters and exclusions</summary>
+          <p class="hint" data-i18n="scan.filtersHint">By default .git, .venv, venv, node_modules, __pycache__, dist, build, caches, binary and media files are skipped. Comma-separated patterns, a path from the folder root or a name.</p>
+          <label class="field-label" for="scan-exclude" data-i18n="scan.exclude">Also exclude</label>
           <input id="scan-exclude" type="text" spellcheck="false" placeholder="generated/**, *.min.js, legacy">
-          <label class="field-label" for="scan-include">Всё равно проверять (исключения из фильтров)</label>
+          <label class="field-label" for="scan-include" data-i18n="scan.include">Scan anyway (exceptions to the filters)</label>
           <input id="scan-include" type="text" spellcheck="false" placeholder="dist/config.js">
         </details>
 
         <div class="llm-row">
           <label class="toggle">
             <input type="checkbox" id="scan-llm" disabled>
-            <span>Использовать LLM-агентов (Logic Auditor и Verifier)</span>
+            <span data-i18n="llm.toggle">Use LLM agents (Logic Auditor and Verifier)</span>
           </label>
-          <p class="hint" id="llm-hint">Проверяю LLM-режим…</p>
+          <p class="hint" id="llm-hint" data-i18n="llm.checking">Checking LLM mode…</p>
           <div class="llm-key" id="llm-key-block" hidden>
-            <label class="field-label" for="llm-key">Ключ API Anthropic</label>
+            <label class="field-label" for="llm-key" data-i18n="llm.keyLabel">Anthropic API key</label>
             <div class="inline-field">
               <input id="llm-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
-              <button type="button" id="llm-key-save">Сохранить ключ</button>
+              <button type="button" id="llm-key-save" data-i18n="llm.keySave">Save key</button>
             </div>
-            <p class="hint">Ключ сохраняется в системном хранилище (Windows Credential Manager, Keychain, Secret Service), а не в файлах ARGUS, и не показывается целиком.</p>
+            <p class="hint" data-i18n="llm.keyHint">The key is kept in the system store (Windows Credential Manager, Keychain, Secret Service), not in ARGUS files, and is never shown in full.</p>
           </div>
           <div class="llm-key-status">
             <span class="hint" id="llm-key-status"></span>
-            <button type="button" class="link-button" id="llm-key-clear" hidden>Очистить ключ</button>
+            <button type="button" class="link-button" id="llm-key-clear" data-i18n="llm.keyClear" hidden>Clear key</button>
           </div>
           <p class="scan-message" id="llm-message" role="status" aria-live="polite"></p>
-          <p class="warning" id="llm-warning" hidden>
-            Внимание: LLM-режим отправляет замаскированные фрагменты кода провайдеру и расходует токены.
-          </p>
+          <p class="warning" id="llm-warning" data-i18n="llm.warning" hidden>Note: LLM mode sends masked code fragments to the provider and uses tokens.</p>
         </div>
 
         <div class="actions">
-          <button type="submit" class="primary" id="scan-run">Запустить скан</button>
+          <button type="submit" class="primary" id="scan-run" data-i18n="scan.run">Run scan</button>
           <p class="scan-message" id="scan-message" role="status" aria-live="polite"></p>
         </div>
       </form>
@@ -132,12 +137,12 @@
     <section class="panel" id="results" aria-labelledby="results-title" hidden>
       <div class="results-head">
         <div>
-          <h2 id="results-title">Сводка</h2>
+          <h2 id="results-title" data-i18n="results.title">Summary</h2>
           <p class="meta" id="results-meta"></p>
         </div>
         <div class="export">
-          <button type="button" id="download-json">Скачать JSON</button>
-          <button type="button" id="download-md" hidden>Скачать Markdown</button>
+          <button type="button" id="download-json" data-i18n="results.downloadJson">Download JSON</button>
+          <button type="button" id="download-md" data-i18n="results.downloadMd" hidden>Download Markdown</button>
         </div>
       </div>
 
@@ -145,16 +150,16 @@
       <div class="cards" id="severity-cards"></div>
       <div class="summary-grid">
         <div class="summary-block">
-          <h3>По категориям</h3>
+          <h3 data-i18n="results.byCategory">By category</h3>
           <ul class="bars" id="category-list"></ul>
         </div>
         <div class="summary-block">
-          <h3>Проверка находок</h3>
+          <h3 data-i18n="results.verification">Finding verification</h3>
           <progress id="verified-progress" max="100" value="0" aria-labelledby="verified-text"></progress>
           <p id="verified-text"></p>
         </div>
         <div class="summary-block">
-          <h3>Файлы</h3>
+          <h3 data-i18n="results.files">Files</h3>
           <p id="files-text"></p>
           <ul class="plain" id="skipped-list"></ul>
         </div>
@@ -164,13 +169,9 @@
     <section class="panel" id="agents" aria-labelledby="agents-title">
       <div class="section-head">
         <h2 id="agents-title">Red / Blue / Analyst</h2>
-        <button type="button" class="primary" id="agents-run">Запустить агентов</button>
+        <button type="button" class="primary" id="agents-run" data-i18n="agents.run">Run agents</button>
       </div>
-      <p class="hint">
-        Red ищет векторы риска в выбранной папке, Blue предлагает минимальный патч, Analyst проверяет обоснованность
-        и патч. Только локальный статический анализ внутри разрешённых папок: ничего не запускается и не записывается
-        на диск, пока вы явно не нажмёте «Применить патч».
-      </p>
+      <p class="hint" data-i18n="agents.hint">Red looks for risk vectors in the chosen folder, Blue proposes a minimal patch, Analyst checks the reasoning and the patch. Local static analysis inside allowed folders only: nothing is executed or written to disk until you explicitly press “Apply patch”.</p>
       <p class="meta" id="agents-memory"></p>
       <p class="meta" id="agents-shannon"></p>
       <p class="scan-message" id="agents-message" role="status" aria-live="polite"></p>
@@ -180,17 +181,17 @@
     </section>
 
     <section class="panel" id="findings" aria-labelledby="findings-title" hidden>
-      <h2 id="findings-title">Находки</h2>
-      <div class="filters" role="group" aria-label="Фильтры находок">
+      <h2 id="findings-title" data-i18n="findings.title">Findings</h2>
+      <div class="filters" role="group" aria-label="Finding filters" data-i18n-aria-label="findings.filtersAria">
         <fieldset class="chips" id="filter-severity">
-          <legend>Критичность</legend>
+          <legend data-i18n="findings.severity">Severity</legend>
         </fieldset>
         <fieldset class="chips" id="filter-category">
-          <legend>Категория</legend>
+          <legend data-i18n="findings.category">Category</legend>
         </fieldset>
         <label class="search">
-          <span class="field-label">Поиск по тексту и пути</span>
-          <input type="search" id="filter-query" placeholder="например, settings.py или debug">
+          <span class="field-label" data-i18n="findings.search">Search text and path</span>
+          <input type="search" id="filter-query" placeholder="e.g. settings.py or debug" data-i18n-placeholder="findings.searchPlaceholder">
         </label>
       </div>
       <p class="meta" id="findings-count" aria-live="polite"></p>
@@ -198,8 +199,6 @@
     </section>
   </main>
 
-  <footer class="footer">
-    Панель работает только локально. Секреты в отчёте уже замаскированы сервером.
-  </footer>
+  <footer class="footer" data-i18n="footer">The panel works locally only. Secrets in the report are already masked by the server.</footer>
 </body>
 </html>

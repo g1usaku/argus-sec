@@ -1,6 +1,9 @@
 // HTTP client for argus-api: GET /health, GET /ui/config, POST /scans and the
 // folder access endpoints under /api/v1 (roots, suggestions, browse, settings).
-// Turns every failure into an ApiError with a user-facing Russian message.
+// Turns every failure into an ApiError whose user-facing message follows the
+// panel language (see i18n.js): the message is looked up when it is read.
+
+import { t } from "./i18n.js";
 
 export const NETWORK_ERROR = 0;
 
@@ -9,11 +12,18 @@ export const NETWORK_ERROR = 0;
 export const CLIENT_HEADERS = Object.freeze({ "X-Argus-Client": "panel" });
 
 export class ApiError extends Error {
-  constructor(status, message, detail = null) {
-    super(message);
+  /** `key`/`params` name the message in the I18N dictionary. */
+  constructor(status, key, detail = null, params = null) {
+    super();
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.key = key;
+    this.params = params;
+  }
+
+  get message() {
+    return t(this.key, this.params);
   }
 }
 
@@ -25,69 +35,80 @@ function detailText(detail) {
   return "";
 }
 
-/** Map an HTTP status (0 = connection failed) and the API's `detail` to a message. */
-export function describeError(status, detail = null) {
+/** Map an HTTP status (0 = connection failed) and the API's `detail` to `{key, params}`. */
+export function errorKey(status, detail = null) {
   const text = detailText(detail);
+  const k = (key, params = null) => ({ key, params });
   switch (status) {
     case NETWORK_ERROR:
-      return "Нет связи с сервером ARGUS. Проверьте, что argus-api запущен, и повторите.";
+      return k("err.network");
     case 400:
-      if (text.includes("must be absolute")) return "Укажите полный путь, например C:\\Users\\Имя\\Projects или /home/имя/code.";
-      if (text.includes("too many allowed")) return "Слишком много разрешённых папок. Удалите ненужные и повторите.";
-      if (text.includes("cannot be read")) return "Папку не удалось прочитать.";
-      if (text.includes("may not exceed")) return "Лимит в запросе превышает серверный лимит.";
-      if (text.includes("confirm")) return "Нужно явное подтверждение действия.";
-      if (text.includes("not a directory")) return "Указанный путь не является папкой.";
-      if (text.includes("cannot be resolved")) return "Путь не удаётся разрешить (нет прав доступа или цикл ссылок).";
-      if (text.includes("host")) return "Сервер отклонил заголовок Host. Откройте панель через http://127.0.0.1 или http://localhost.";
-      return "Сервер отклонил запрос (400).";
+      if (text.includes("must be absolute")) return k("err.400.absolute");
+      if (text.includes("too many allowed")) return k("err.400.tooManyRoots");
+      if (text.includes("cannot be read")) return k("err.400.unreadable");
+      if (text.includes("may not exceed")) return k("err.400.limit");
+      if (text.includes("confirm")) return k("err.400.confirm");
+      if (text.includes("not a directory")) return k("err.400.notDir");
+      if (text.includes("cannot be resolved")) return k("err.400.unresolved");
+      if (text.includes("host")) return k("err.400.host");
+      return k("err.400");
     case 403:
-      if (text.includes("LLM")) return "LLM-режим выключен. Включите его галочкой «Использовать LLM-агентов».";
-      if (text.includes("ARGUS_API_ENABLE_UI")) return "Управление доступом к папкам выключено на сервере (ARGUS_API_ENABLE_UI=0).";
-      if (text.includes("web panel")) return "Панель доступна только с этого компьютера.";
-      if (text.includes("X-Argus-Client") || text.includes("cross-origin")) return "Запрос отклонён: менять доступ к папкам можно только из панели ARGUS.";
-      if (text.includes("no permission")) return "Нет прав на чтение этой папки.";
-      if (text.includes("symbolic link")) return "Патч не применён: путь к файлу проходит через символическую ссылку.";
-      if (text.includes("no longer inside")) return "Патч не применён: папка больше не входит в разрешённые.";
-      if (text.includes("SHANNON")) return "SHANNON можно запускать только против локального приложения (localhost) после явного включения.";
-      return "Доступ запрещён: папка вне разрешённых каталогов. Разрешите доступ к ней в блоке «Папки для проверки» (или через ARGUS_API_ALLOWED_ROOTS).";
+      if (text.includes("LLM")) return k("err.403.llm");
+      if (text.includes("ARGUS_API_ENABLE_UI")) return k("err.403.ui");
+      if (text.includes("web panel")) return k("err.403.panel");
+      if (text.includes("X-Argus-Client") || text.includes("cross-origin")) return k("err.403.client");
+      if (text.includes("no permission")) return k("err.403.permission");
+      if (text.includes("symbolic link")) return k("err.403.symlink");
+      if (text.includes("no longer inside")) return k("err.403.notInside");
+      if (text.includes("SHANNON")) return k("err.403.shannon");
+      return k("err.403");
     case 404:
-      if (text.includes("allowed list")) return "Этой папки уже нет в списке разрешённых.";
-      if (text.includes("patch")) return "Патч не найден или устарел. Запустите агентов заново.";
-      if (text.includes("SHANNON")) return "Запуск SHANNON не найден.";
-      return "Папка не найдена. Проверьте путь.";
+      if (text.includes("allowed list")) return k("err.404.allowed");
+      if (text.includes("patch")) return k("err.404.patch");
+      if (text.includes("SHANNON")) return k("err.404.shannon");
+      return k("err.404");
     case 409:
-      if (text.includes("already applied") || text.includes("already present")) return "Этот патч уже применён.";
-      if (text.includes("not applied")) return "Патч не применён, откатывать нечего.";
-      if (text.includes("changed")) return "Файл изменился после предпросмотра. Запустите агентов заново.";
-      return "Эта папка задана на сервере (ARGUS_API_ALLOWED_ROOTS), убрать её из панели нельзя.";
+      if (text.includes("already applied") || text.includes("already present")) return k("err.409.applied");
+      if (text.includes("not applied")) return k("err.409.notApplied");
+      if (text.includes("changed")) return k("err.409.changed");
+      return k("err.409");
     case 422:
-      if (text.includes("api_key")) return "Ключ API выглядит некорректно: 20–512 символов без пробелов.";
-      return text
-        ? `Некорректный запрос: ${text}.`
-        : "Некорректный запрос: проверьте путь к папке.";
+      if (text.includes("api_key")) return k("err.422.key");
+      return text ? k("err.422.detail", { detail: text }) : k("err.422");
     case 429:
-      return "Сейчас выполняется другое сканирование. Дождитесь его окончания и повторите.";
+      return k("err.429");
     case 503:
-      if (text.includes("secure key storage")) return "На этом компьютере нет защищённого хранилища ключей (keyring). Задайте ключ переменной окружения ANTHROPIC_API_KEY.";
-      if (text.includes("keyring") || text.includes("DPAPI") || text.includes("encrypted key")) return "Системное хранилище ключей отказало. Разблокируйте его или задайте ANTHROPIC_API_KEY.";
-      if (text.includes("SHANNON")) return "SHANNON недоступен: он не установлен или не настроен (ARGUS_SHANNON_CMD).";
-      return "LLM-провайдер не настроен на сервере. Выключите LLM или настройте учётные данные.";
+      if (text.includes("secure key storage")) return k("err.503.noStore");
+      if (text.includes("keyring") || text.includes("DPAPI") || text.includes("encrypted key")) return k("err.503.store");
+      if (text.includes("SHANNON")) return k("err.503.shannon");
+      return k("err.503");
     case 500:
-      if (text.includes("state file")) return "Не удалось сохранить настройки в ~/.argus/state.json. Проверьте права на домашнюю папку.";
-      return "Внутренняя ошибка сервера. Подробности в логе argus-api.";
+      if (text.includes("state file")) return k("err.500.state");
+      return k("err.500");
     default:
-      return `Неожиданный ответ сервера (${status}).`;
+      return k("err.unexpected", { status });
   }
 }
 
-/** Client-side check before a request; the server validates again. */
-export function validatePath(path, maxChars = 4096) {
+/** The same, as text in the current language. */
+export function describeError(status, detail = null) {
+  const { key, params } = errorKey(status, detail);
+  return t(key, params);
+}
+
+/** Client-side check before a request; the server validates again. `{key, params}` or null. */
+export function pathProblem(path, maxChars = 4096) {
   const value = String(path ?? "").trim();
-  if (!value) return "Укажите путь к папке.";
-  if (value.includes("\u0000")) return "Путь не должен содержать NUL-символ.";
-  if (value.length > maxChars) return `Путь длиннее ${maxChars} символов.`;
+  if (!value) return { key: "path.empty", params: null };
+  if (value.includes("\u0000")) return { key: "path.nul", params: null };
+  if (value.length > maxChars) return { key: "path.tooLong", params: { max: maxChars } };
   return null;
+}
+
+/** The same, as text in the current language (null when the path is fine). */
+export function validatePath(path, maxChars = 4096) {
+  const problem = pathProblem(path, maxChars);
+  return problem ? t(problem.key, problem.params) : null;
 }
 
 /** "dist/**, *.min.js" -> ["dist/**", "*.min.js"] (commas or new lines, blanks dropped, max 50). */
@@ -128,7 +149,8 @@ export async function requestJson(url, init = {}, fetchImpl = globalThis.fetch) 
       redirect: "error",
     });
   } catch {
-    throw new ApiError(NETWORK_ERROR, describeError(NETWORK_ERROR));
+    const { key, params } = errorKey(NETWORK_ERROR);
+    throw new ApiError(NETWORK_ERROR, key, null, params);
   }
   let body = null;
   try {
@@ -138,10 +160,11 @@ export async function requestJson(url, init = {}, fetchImpl = globalThis.fetch) 
   }
   if (!response.ok) {
     const detail = body && typeof body === "object" ? body.detail ?? null : null;
-    throw new ApiError(response.status, describeError(response.status, detail), detail);
+    const { key, params } = errorKey(response.status, detail);
+    throw new ApiError(response.status, key, detail, params);
   }
   if (body === null || typeof body !== "object") {
-    throw new ApiError(response.status, "Сервер вернул некорректный ответ.");
+    throw new ApiError(response.status, "err.badResponse");
   }
   return body;
 }

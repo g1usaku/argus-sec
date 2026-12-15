@@ -1,29 +1,28 @@
-// "Находки" block: filter chips, search and finding cards.
+// "Findings" block: filter chips, search and finding cards.
 
-import { byId, clear, el, setText } from "./dom.js";
+import { byId, clear, el } from "./dom.js";
+import { setI18n } from "./i18n.js";
 import {
   CATEGORIES,
-  CATEGORY_LABELS,
   SEVERITIES,
-  SEVERITY_LABELS,
   filterFindings,
   locationLabel,
 } from "./model.js";
 
 export const MAX_RENDERED = 300;
 
-function chip(group, value, label) {
+function chip(group, value, labelKey) {
   const input = el("input", { attrs: { type: "checkbox", value, name: group, checked: true } });
   input.checked = true;
-  return el("label", { className: `chip ${group}-${value}` }, [input, el("span", { text: label })]);
+  return el("label", { className: `chip ${group}-${value}` }, [input, el("span", { i18n: labelKey })]);
 }
 
 /** Build the filter chips once; `onChange` is called whenever a filter changes. */
 export function setupFilters(onChange) {
   const severity = byId("filter-severity");
-  for (const key of SEVERITIES) severity.append(chip("sev", key, SEVERITY_LABELS[key]));
+  for (const key of SEVERITIES) severity.append(chip("sev", key, `sev.${key}`));
   const category = byId("filter-category");
-  for (const key of CATEGORIES) category.append(chip("cat", key, CATEGORY_LABELS[key]));
+  for (const key of CATEGORIES) category.append(chip("cat", key, `cat.${key}`));
   severity.addEventListener("change", onChange);
   category.addEventListener("change", onChange);
   byId("filter-query").addEventListener("input", onChange);
@@ -42,35 +41,35 @@ export function currentFilters() {
   };
 }
 
-function metaItem(label, value) {
+function metaItem(labelKey, value) {
   return el("div", { className: "meta-item" }, [
-    el("dt", { text: label }),
+    el("dt", { i18n: labelKey }),
     el("dd", {}, [value]),
   ]);
 }
 
 export function findingCard(f) {
   const status = f.verified
-    ? el("span", { className: "tag tag-ok", text: "проверено" })
-    : el("span", { className: "tag", text: "не проверено" });
+    ? el("span", { className: "tag tag-ok", i18n: "findings.verified" })
+    : el("span", { className: "tag", i18n: "findings.unverified" });
   const body = [
     el("header", { className: "finding-head" }, [
-      el("span", { className: `badge sev-${f.severity}`, text: SEVERITY_LABELS[f.severity] }),
-      el("span", { className: "tag", text: CATEGORY_LABELS[f.category] }),
+      el("span", { className: `badge sev-${f.severity}`, i18n: `sev.${f.severity}` }),
+      el("span", { className: "tag", i18n: `cat.${f.category}` }),
       status,
-      el("h3", { className: "finding-title", text: f.title }),
+      f.title ? el("h3", { className: "finding-title", text: f.title }) : el("h3", { className: "finding-title", i18n: "common.untitled" }),
     ]),
     el("dl", { className: "finding-meta" }, [
-      metaItem("Файл", el("code", { text: locationLabel(f) })),
-      f.ruleId ? metaItem("Правило", el("code", { text: f.ruleId })) : null,
-      f.maskedSecret ? metaItem("Секрет", el("code", { className: "secret", text: f.maskedSecret })) : null,
+      metaItem("findings.file", el("code", { text: locationLabel(f) })),
+      f.ruleId ? metaItem("findings.rule", el("code", { text: f.ruleId })) : null,
+      f.maskedSecret ? metaItem("findings.secret", el("code", { className: "secret", text: f.maskedSecret })) : null,
     ]),
   ];
   if (f.description) body.push(el("p", { className: "finding-desc", text: f.description }));
   if (f.snippet) body.push(el("pre", { className: "snippet" }, [el("code", { text: f.snippet })]));
   if (f.recommendation) {
     body.push(el("p", { className: "finding-fix" }, [
-      el("strong", { text: "Как исправить: " }),
+      el("strong", { i18n: "findings.fix" }),
       f.recommendation,
     ]));
   }
@@ -84,16 +83,15 @@ export function renderFindings(findings, filters) {
   clear(list);
   list.append(...matched.slice(0, MAX_RENDERED).map(findingCard));
   if (findings.length === 0) {
-    list.append(el("p", { className: "empty", text: "Находок нет. Отличный результат." }));
+    list.append(el("p", { className: "empty", i18n: "findings.none" }));
   } else if (matched.length === 0) {
-    list.append(el("p", { className: "empty", text: "Ничего не найдено по выбранным фильтрам." }));
+    list.append(el("p", { className: "empty", i18n: "findings.noMatch" }));
   }
   const shown = Math.min(matched.length, MAX_RENDERED);
-  setText(
-    byId("findings-count"),
-    matched.length > MAX_RENDERED
-      ? `Показано ${shown} из ${matched.length} (всего ${findings.length}). Уточните фильтры или скачайте JSON.`
-      : `Показано ${shown} из ${findings.length}.`,
-  );
+  if (matched.length > MAX_RENDERED) {
+    setI18n(byId("findings-count"), "findings.countMore", { shown, matched: matched.length, total: findings.length });
+  } else {
+    setI18n(byId("findings-count"), "findings.count", { shown, total: findings.length });
+  }
   return matched.length;
 }

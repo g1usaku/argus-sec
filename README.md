@@ -153,6 +153,12 @@ argus-api
 # open http://127.0.0.1:8000/ui/
 ```
 
+* **Language**: the `EN | RU` pill in the top-right corner switches every label,
+  button, status and error between English and Russian instantly, without a
+  reload (form input and results stay). English is the default; the choice is
+  kept in the browser's `localStorage` (`argus_lang`). All strings live in the
+  `I18N = { en, ru }` dictionary in `static/js/i18n.js`; markup uses
+  `data-i18n` / `data-i18n-placeholder` attributes.
 * **Folder access** («Папки для проверки»): on first start the panel asks
   «Разрешить доступ к папкам компьютера» and offers one-click access to the home
   folder, Desktop, Downloads, Documents and local drives (`C:\`, `D:\`, … on

@@ -75,6 +75,20 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 .status-dot[data-state="online"] { background: var(--ok); }
 .status-dot[data-state="offline"] { background: var(--error); }
 .status-dot[data-state="pending"] { background: var(--sev-medium); }
+.topbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-left: auto; }
+
+/* EN | RU language pill */
+.lang-switch {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg);
+}
+.lang-option {
+  border: none; background: none; color: var(--muted); padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.4;
+}
+.lang-option:hover:not(:disabled) { color: var(--text); }
+.lang-option[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.lang-sep { color: var(--muted); font-size: 12px; user-select: none; }
 
 /* Layout ------------------------------------------------------------------- */
 .layout { max-width: 1100px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }

@@ -1,5 +1,7 @@
 // Pure helpers for the folder access block (no DOM, unit-tested in Node).
 
+import { locale, t } from "./i18n.js";
+
 /** Keep folders whose name contains the query (case-insensitive). */
 export function filterEntries(entries, query) {
   const list = Array.isArray(entries) ? entries.filter((e) => e && typeof e.name === "string" && typeof e.path === "string") : [];
@@ -9,11 +11,11 @@ export function filterEntries(entries, query) {
 }
 
 /** "2026-12-14T19:26:40Z" -> local date and time, "" for anything else. */
-export function formatModified(iso, locale = "ru-RU") {
+export function formatModified(iso, lang = locale()) {
   if (typeof iso !== "string" || !iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(locale, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleString(lang, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 /** Normalize GET /api/v1/roots into something the view can trust. */
@@ -47,12 +49,19 @@ export function normalizeListing(body) {
 }
 
 export function pluralFolders(count) {
-  const n = Math.abs(count) % 100;
-  const last = n % 10;
-  if (n > 10 && n < 20) return `${count} папок`;
-  if (last === 1) return `${count} папка`;
-  if (last >= 2 && last <= 4) return `${count} папки`;
-  return `${count} папок`;
+  return t("explorer.folders", { count });
+}
+
+/** Label for a GET /api/v1/roots/suggestions item in the current language. */
+export function suggestionLabel(item) {
+  const kind = String(item?.kind ?? "");
+  if (["home", "desktop", "downloads", "documents"].includes(kind)) return t(`suggest.${kind}`);
+  if (kind === "drive" && typeof item?.path === "string") {
+    if (item.path === "/") return t("suggest.root");
+    const name = item.path.split(/[\\/]/).filter(Boolean).pop();
+    if (name) return t("suggest.drive", { name });
+  }
+  return typeof item?.label === "string" ? item.label : "";
 }
 
 /** Returns true if a refresh may start now (not busy, not within `minGapMs` of the last one). */

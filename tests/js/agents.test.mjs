@@ -3,8 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { setLang } from "../../src/argus/web/static/js/i18n.js";
+
 import { applyPatch, buildFilters, buildScanRequest, describeError, parseGlobList, runAgents } from "../../src/argus/web/static/js/api.js";
 import { agentCounts, agentItems, shannonText, warningTexts } from "../../src/argus/web/static/js/agents_model.js";
+
+// These assertions check the Russian texts; i18n.test.mjs covers English and the switch.
+setLang("ru");
 
 const REPORT = {
   hypotheses: [

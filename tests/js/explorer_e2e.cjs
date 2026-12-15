@@ -27,6 +27,10 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
     page.on("console", (msg) => { if (msg.type() === "error") out.consoleErrors.push(msg.text()); });
     page.on("pageerror", (err) => out.consoleErrors.push(String(err)));
+    // These checks read the Russian texts; panel_e2e.cjs covers the EN default and the switch.
+    await page.addInitScript(() => {
+      if (!localStorage.getItem("argus_lang")) localStorage.setItem("argus_lang", "ru");
+    });
 
     await page.goto(`${baseUrl}/ui/`);
     await page.waitForSelector("#access-banner:not([hidden]) .suggestion");
@@ -42,6 +46,11 @@ async function main() {
     out.bannerHiddenAfterGrant = await page.isHidden("#access-banner");
     out.rootSources = await page.$$eval("#roots-list .root-source", (els) => els.map((e) => e.textContent));
     out.workspaceRows = await rowNames(page);
+    await page.click("#lang-en");
+    out.rootSourcesEn = await page.$$eval("#roots-list .root-source", (els) => els.map((e) => e.textContent));
+    out.explorerStatusEn = await page.textContent("#explorer-status");
+    out.workspaceRowsEn = await rowNames(page);
+    await page.click("#lang-ru");
 
     // Navigate into "projects".
     await page.click("#explorer-list .folder-open[title$='projects']");
@@ -56,7 +65,7 @@ async function main() {
     await waitForRow(page, "new-project");
     out.rowsAfterFocus = await rowNames(page);
 
-    // ... and the "Обновить список" button does the same.
+    // ... and the "Обновить список" (Refresh list) button does the same.
     fs.mkdirSync(path.join(projects, "unzipped"));
     await page.click("#explorer-refresh");
     await waitForRow(page, "unzipped");

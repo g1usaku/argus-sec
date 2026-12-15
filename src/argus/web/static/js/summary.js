@@ -1,6 +1,7 @@
-// "Сводка" block: severity cards, categories, verification and file stats.
+// "Summary" block: severity cards, categories, verification and file stats.
 
 import { byId, clear, el, setText } from "./dom.js";
+import { locale, setI18n, t } from "./i18n.js";
 import { skippedByReason, summaryModel } from "./model.js";
 
 function severityCards(model) {
@@ -11,7 +12,7 @@ function severityCards(model) {
     ]));
   cards.push(el("div", { className: "card card-total" }, [
     el("span", { className: "card-count", text: model.total }),
-    el("span", { className: "card-label", text: "Total" }),
+    el("span", { className: "card-label", i18n: "summary.total" }),
   ]));
   return cards;
 }
@@ -36,14 +37,15 @@ export function renderSummary(summary, report) {
   categories.append(...categoryRows(model));
 
   byId("verified-progress").value = model.verifiedPercent;
-  setText(
-    byId("verified-text"),
-    model.total
-      ? `Проверено: ${model.verified} из ${model.total} (${model.verifiedPercent}%), не проверено: ${model.unverified}.`
-      : "Находок нет.",
-  );
+  if (model.total) {
+    setI18n(byId("verified-text"), "summary.verified", {
+      verified: model.verified, total: model.total, percent: model.verifiedPercent, unverified: model.unverified,
+    });
+  } else {
+    setI18n(byId("verified-text"), "summary.none");
+  }
 
-  setText(byId("files-text"), `Собрано: ${model.filesCollected}, пропущено: ${model.filesSkipped}.`);
+  setI18n(byId("files-text"), "summary.files", { collected: model.filesCollected, skipped: model.filesSkipped });
   const skipped = byId("skipped-list");
   clear(skipped);
   for (const { label, count } of skippedByReason(report?.skipped_files)) {
@@ -51,12 +53,12 @@ export function renderSummary(summary, report) {
   }
 
   const parts = [
-    `Цель: ${typeof report?.target_path === "string" ? report.target_path : "?"}`,
-    model.llmEnabled ? "режим: детерминированный + LLM" : "режим: детерминированный",
+    t("summary.target", { path: typeof report?.target_path === "string" ? report.target_path : "?" }),
+    t(model.llmEnabled ? "summary.modeLlm" : "summary.mode"),
   ];
   if (typeof report?.generated_at === "string") {
     const when = new Date(report.generated_at);
-    if (!Number.isNaN(when.getTime())) parts.push(`время: ${when.toLocaleString("ru-RU")}`);
+    if (!Number.isNaN(when.getTime())) parts.push(t("summary.time", { time: when.toLocaleString(locale()) }));
   }
   setText(byId("results-meta"), parts.join(" · "));
   return model;
